@@ -23,11 +23,12 @@ def _read_array(path, typecode):
 class Topology(object):
   """Constant mesh topology: quads, per-face-vertex UVs, part components."""
 
-  __slots__ = ("quads", "quad_uvs", "components", "meta")
+  __slots__ = ("quads", "quad_uvs", "quad_uvs_udim", "components", "meta")
 
-  def __init__(self, quads, quad_uvs, components, meta):
+  def __init__(self, quads, quad_uvs, components, meta, quad_uvs_udim=None):
     self.quads = quads          # array('i'), flat [a,b,c,d, ...]
     self.quad_uvs = quad_uvs    # array('f'), flat [u,v, u,v, ...] per face-vertex
+    self.quad_uvs_udim = quad_uvs_udim  # same, one UDIM tile per part
     self.components = components  # list of (name, array('i') quad indices)
     self.meta = meta            # topology.json dict
 
@@ -54,7 +55,8 @@ def read_topology(session_dir):
   expected_q = meta["num_quads"] * 4
   if len(quads) != expected_q:
     raise ValueError("quads.bin truncated: %d != %d" % (len(quads), expected_q))
-  return Topology(quads, quad_uvs, components, meta)
+  udim = _read_array(os.path.join(session_dir, "quad_uvs_udim.bin"), "f")
+  return Topology(quads, quad_uvs, components, meta, udim)
 
 
 def read_vertices(path):

@@ -1,22 +1,21 @@
 """Lightweight numpy re-implementation of GNM's semantic sampler.
 
-GNM ships Keras `.h5` conditional-VAE decoders that map (latent z + one-hot
-class label) -> coefficient vector. Rather than depend on TensorFlow (~1 GB) to
-run them, we read the decoder weights with h5py and evaluate the small MLP
-forward pass in numpy: concat(z, onehot) -> Dense*4 (relu) -> Dense (linear).
+GNM ships conditional-VAE decoders that map (latent z + one-hot class label)
+-> coefficient vector: a small MLP, concat(z, onehot) -> Dense*4 (relu) ->
+Dense (linear), whose weights are plain arrays in an `.npz`. Evaluating it here
+keeps the one seed -> one face mapping saved scenes and tests rely on.
 
-Runs in the module runtime (numpy + h5py), never in mayapy.
+Runs in the module runtime (numpy), never in mayapy.
 """
 
 from __future__ import annotations
 
 import os
-import re
 
 import numpy as np
 
-# Class labels — mirror the enums in gnm/shape/semantic_sampler.py (which we do
-# not import because it pulls in TensorFlow).
+# Class labels — mirror the enums in gnm/shape/semantic_sampler.py (not
+# imported: the panel needs the lists without loading the sampler).
 GENDER = ["female", "male"]
 ETHNICITY = ["middle_eastern", "asian", "white", "black"]
 EXPRESSION = [
@@ -31,43 +30,21 @@ LATENT_DIM = 64
 
 def decoder_path(repo_dir, which):
   return os.path.join(repo_dir, "gnm", "shape", "data", "semantic_sampler",
-                      "%s_decoder_model.h5" % which)
+                      "%s_decoder_model.npz" % which)
 
 
 def available(repo_dir):
-  """True if h5py is importable and both decoder files are present."""
-  try:
-    import h5py  # noqa: F401
-  except Exception:
-    return False
+  """True if both decoder files are present."""
   return all(os.path.isfile(decoder_path(repo_dir, w))
              for w in ("identity", "expression"))
 
 
 def _load_layers(path):
   """Return the Dense layers as (kernel, bias) in forward order."""
-  import h5py
-  f = h5py.File(path, "r")
-  mw = f["model_weights"]
-  layers = []
-  for name in mw:
-    kernel = bias = None
-
-    def _visit(n, obj):
-      nonlocal kernel, bias
-      if hasattr(obj, "shape"):
-        if n.endswith("kernel:0"):
-          kernel = obj[()]
-        elif n.endswith("bias:0"):
-          bias = obj[()]
-
-    mw[name].visititems(_visit)
-    if kernel is not None:
-      order = int(re.findall(r"\d+", name)[-1])  # Keras dense_<n> ordering
-      layers.append((order, np.asarray(kernel, "float32"),
-                     np.asarray(bias, "float32")))
-  layers.sort(key=lambda t: t[0])
-  return [(k, b) for _, k, b in layers]
+  with np.load(path, allow_pickle=False) as z:
+    n = len([k for k in z.files if k.startswith("kernel_")])
+    return [(z["kernel_%d" % i].astype("float32"),
+             z["bias_%d" % i].astype("float32")) for i in range(n)]
 
 
 class _Decoder(object):

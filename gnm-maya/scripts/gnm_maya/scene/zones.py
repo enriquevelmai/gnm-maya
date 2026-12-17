@@ -142,7 +142,9 @@ def _paint_display(head, on):
   from gnm_maya.scene import build as _build
   if on:
     if not mc.objExists(PAINT_SG):
-      sh = mc.shadingNode("lambert", asShader=True, name="gnm_paintDisplay_mat")
+      from gnm_maya.scene import material
+      sh = material.shading_node("lambert", asShader=True,
+                                 name="gnm_paintDisplay_mat")
       mc.setAttr(sh + ".color", 1.0, 1.0, 1.0, type="double3")
       mc.setAttr(sh + ".diffuse", 1.0)
       sg = mc.sets(renderable=True, noSurfaceShader=True, empty=True,
@@ -352,9 +354,9 @@ def preview_mask(head, zones, maps=None, size=1024):
   head.worker.mask_texture(out, zones, maps=maps, size=size)
   _paint_display(head, True)
   if not mc.objExists(MASK_FILE):
-    f = mc.shadingNode("file", asTexture=True, isColorManaged=True,
+    f = material.shading_node("file", asTexture=True, isColorManaged=True,
                        name=MASK_FILE)
-    p2d = mc.shadingNode("place2dTexture", asUtility=True,
+    p2d = material.shading_node("place2dTexture", asUtility=True,
                          name=MASK_FILE + "_p2d")
     for src, dst in material._P2D_LINKS:
       mc.connectAttr(p2d + "." + src, f + "." + dst, force=True)

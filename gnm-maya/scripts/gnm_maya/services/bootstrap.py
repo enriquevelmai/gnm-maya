@@ -1,16 +1,16 @@
 """First-run bootstrap: set up everything that is fetched/built on demand.
 
-The repo ships only code + docs. Two heavyweight pieces are produced on demand
-(same pattern as the photo-fitting deps):
+The repo ships only code + docs. The heavyweight pieces are produced on demand:
 
-  runtime/            the module's own Python 3.12 with numpy/h5py/etils/...
+  runtime/            the module's own Python 3.12 with numpy/etils/...
                       - Windows: portable embeddable CPython (python.org)
                         + pip via get-pip.py
                       - Linux/macOS: portable relocatable CPython
                         (astral-sh/python-build-standalone, the build uv
                         uses); a venv from a local Python 3.12+ is only the
                         fallback if that download fails
-  external/gnm_repo/  the google/GNM repo zip (~40 MB) via the updater
+  external/gnm_repo/     google/GNM's code (~50 MB zip), via the updater
+  external/gnm_weights/  the GNM v4 model files (~90 MB), via models.py
 
 Everything installs inside the module folder; nothing touches the system.
 
@@ -51,11 +51,10 @@ PBS_PY_VER = "3.12.16"
 PBS_URL = ("https://github.com/astral-sh/python-build-standalone/releases/"
            "download/{rel}/cpython-{ver}%2B{rel}-{triple}-install_only.tar.gz")
 
-# Core deps for the numpy GNM head path (validated set; h5py = semantic
-# sampler, jaxtyping = GNM's array annotations). The heavy photo-fitting
-# stack stays separate (fitting_deps.py).
+# Core deps for the numpy GNM head path (validated set; jaxtyping = GNM's
+# array annotations). The photo/video stack stays separate (prediction.py).
 CORE_PACKAGES = ["numpy", "absl-py", "etils", "immutabledict", "einops",
-                 "typing_extensions", "h5py", "jaxtyping"]
+                 "typing_extensions", "jaxtyping"]
 # Packages that must be present for the runtime to count as usable.
 _REQUIRED_IMPORTS = ("numpy", "jaxtyping")
 
@@ -121,7 +120,14 @@ def runtime_outdated():
 
 
 def gnm_repo_available():
-  return os.path.isdir(os.path.join(GNM_REPO_DIR, "gnm"))
+  """True for a GNM v4 checkout. Older ones lack ``gnm/prediction`` and
+  cannot read the v4 files, so they count as missing and are replaced."""
+  return os.path.isdir(os.path.join(GNM_REPO_DIR, "gnm", "prediction"))
+
+
+def weights_available():
+  from gnm_maya.services import models
+  return models.available("head")
 
 
 GALLERY_DIR = os.path.join(config.MODULE_ROOT, "docs", "shapes")
@@ -145,7 +151,8 @@ def gallery_available():
 
 
 def all_available():
-  return runtime_available() and gnm_repo_available() and gallery_available()
+  return (runtime_available() and gnm_repo_available() and weights_available()
+          and gallery_available())
 
 
 def _download(url, timeout=300):
@@ -253,7 +260,7 @@ def _ensure_runtime_windows(status):
   _run([py, get_pip, "--no-warn-script-location"], "get-pip")
   os.remove(get_pip)
 
-  status("Installing core packages (numpy, h5py, …)…")
+  status("Installing core packages (numpy, …)…")
   site = os.path.join(RUNTIME_DIR, "Lib", "site-packages")
   _run([py, "-m", "pip", "install", "--target", site, *CORE_PACKAGES],
        "pip install")
@@ -313,7 +320,7 @@ def _ensure_runtime_posix(status):
           "\n\n%s" % (host, e2))
 
   py = runtime_python()
-  status("Installing core packages (numpy, h5py, …)…")
+  status("Installing core packages (numpy, …)…")
   _run([py, "-m", "pip", "install", "--upgrade", "pip"], "pip upgrade")
   _run([py, "-m", "pip", "install", *CORE_PACKAGES], "pip install")
 
@@ -340,10 +347,23 @@ def ensure_gnm_repo(status=lambda msg: None):
   """Download the google/GNM repo if it is missing (via the updater)."""
   if gnm_repo_available():
     return False
-  status("Downloading google/GNM (~40 MB)…")
+  status("Downloading google/GNM (~50 MB)…")
   from gnm_maya.services import updater
-  updater.download_and_install()
+  updater.download_and_install(commit=updater.TESTED)
   logger.info("GNM repo bootstrapped at %s", GNM_REPO_DIR)
+  return True
+
+
+def ensure_weights(status=lambda msg: None, tick=lambda msg: None):
+  """Download the GNM v4 model files if they are missing."""
+  from gnm_maya.services import models
+  if not models.ensure("head", status, tick):
+    return False
+  try:  # a worker still running has the old model in memory
+    from gnm_maya.core import worker
+    worker.shutdown_worker()
+  except Exception:
+    pass
   return True
 
 
@@ -367,14 +387,16 @@ def ensure_gallery(status=lambda msg: None):
   return True
 
 
-def ensure_all(status=lambda msg: None):
+def ensure_all(status=lambda msg: None, tick=lambda msg: None):
   """Bootstrap whatever is missing. Returns list of what was installed."""
   done = []
   if ensure_runtime(status):
     done.append("runtime")
   if ensure_gnm_repo(status):
     done.append("gnm_repo")
-  if ensure_gallery(status):  # needs runtime + gnm_repo; keep last
+  if ensure_weights(status, tick):
+    done.append("weights")
+  if ensure_gallery(status):  # needs all of the above; keep last
     done.append("gallery")
   return done
 
@@ -389,7 +411,7 @@ def ensure_all_with_dialog():
   optional (the panel works with the compact images or none), so when only
   the gallery is missing the user can press Later and keep working."""
   from maya import cmds as mc
-  if (runtime_available() and gnm_repo_available()
+  if (runtime_available() and gnm_repo_available() and weights_available()
       and not gallery_available()):
     if _gallery_deferred["later"]:
       return True
@@ -411,7 +433,12 @@ def ensure_all_with_dialog():
             " — replaces the older one the current GNM can't run on"
             if runtime_outdated() else ""))
   if not gnm_repo_available():
-    missing.append("google/GNM model repo (~40 MB download)")
+    missing.append("google/GNM code (~50 MB download)%s" % (
+        " — replaces the older version" if os.path.isdir(GNM_REPO_DIR)
+        else ""))
+  if not weights_available():
+    from gnm_maya.services import models
+    missing.append("GNM v4 model (~%d MB download)" % models.megabytes("head"))
   if not gallery_available():
     missing.append("shape images (rendered locally, ~5 min one time)")
   if not missing:
@@ -432,7 +459,7 @@ def ensure_all_with_dialog():
         logger.info("%s", m)
         steps["n"] += 1
         prog.set(steps["n"], m)
-      ensure_all(status=status)
+      ensure_all(status=status, tick=lambda m: prog.set(steps["n"], m))
     ok = True
     msg = "Setup complete — GNM is ready."
   except Exception as e:

@@ -28,11 +28,30 @@ import numpy as np
 from gnm.shape import gnm_numpy as G
 
 
+# Google's v4 model files, downloaded by services/models.py.
+WEIGHTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "gnm_weights")
+
+
 def load_model():
-  return G.GNM.from_local(
-      version=G.GNMMajorVersion.V3,
-      variant=G.GNMVariant.HEAD,
-  )
+  return G.GNM.from_custom_file(os.path.join(WEIGHTS_DIR, "gnm_head.npz"))
+
+
+def openxr_names():
+  with np.load(os.path.join(WEIGHTS_DIR, "gnm_openxr_head.npz"),
+               allow_pickle=False) as z:
+    return [str(n) for n in z["expression_names"]]
+
+
+def load_openxr():
+  """{name: (V, 3) float32 delta}: GNM's 68 OpenXR face blendshapes.
+
+  They come from the OpenXR variant of the head, which has the same mesh and
+  template, so its deltas add directly to this head in bind pose."""
+  with np.load(os.path.join(WEIGHTS_DIR, "gnm_openxr_head.npz"),
+               allow_pickle=False) as z:
+    return dict(zip([str(n) for n in z["expression_names"]],
+                    z["expression_basis"].astype(np.float32)))
 
 
 def _group_ranges(names):
@@ -126,6 +145,10 @@ def export_topology(model, out_dir):
   quad_uvs = np.asarray(model.quad_uvs, dtype="<f4")  # (Q,4,2)
   quad_uvs.reshape(-1).tofile(os.path.join(out_dir, "quad_uvs.bin"))
 
+  # Second layout, one UDIM tile per part (skin, eyes, teeth, tongue…).
+  udim = np.asarray(model.quad_uvs_udim, dtype="<f4")
+  udim.reshape(-1).tofile(os.path.join(out_dir, "quad_uvs_udim.bin"))
+
   components = []
   for name in model.mesh_component_names:
     idx = np.asarray(model.quad_indices_for_group(name), dtype="<i4")
@@ -152,6 +175,7 @@ def export_topology(model, out_dir):
       "identity_mirror": _mirror_pairs(list(model.identity_names)),
       "joint_mirror": _mirror_pairs(list(model.joint_names)),
       "semantic": _semantic_meta(),
+      "openxr_names": openxr_names(),
   }
 
   with open(os.path.join(out_dir, "topology.json"), "w") as f:
@@ -159,65 +183,94 @@ def export_topology(model, out_dir):
   return meta
 
 
-# GNM semantic expression -> ARKit-52 blendshape name(s). One GNM name may
-# map to an ARKit Left/Right PAIR: the baked delta is then split into two
-# targets with a smooth mask across the head's midline, so mocap can drive
-# each side independently (Live Link Face & friends match by these names).
-# Curated: only credible correspondences; unmapped GNM shapes keep their own
-# names, unmapped ARKit shapes are simply absent (retargeting tolerates that).
-ARKIT_MAP = {
-    "wink_left": ["eyeBlinkLeft"],
-    "wink_right": ["eyeBlinkRight"],
-    "smile_wide": ["mouthSmileLeft", "mouthSmileRight"],
-    "happy": ["cheekSquintLeft", "cheekSquintRight"],
-    "corners_down": ["mouthFrownLeft", "mouthFrownRight"],
-    "squint": ["eyeSquintLeft", "eyeSquintRight"],
-    "snarl": ["noseSneerLeft", "noseSneerRight"],
-    "pucker": ["mouthPucker"],
-    "funneler": ["mouthFunnel"],
-    "blow": ["cheekPuff"],
-    "lips_roll_in": ["mouthRollLower", "mouthRollUpper"],
-    "mouth_left": ["mouthLeft"],
-    "mouth_right": ["mouthRight"],
-    "stretch_face": ["mouthStretchLeft", "mouthStretchRight"],
-    "compress_face": ["mouthPressLeft", "mouthPressRight"],
-    "tongue_center": ["tongueOut"],
-    "surprise": ["browInnerUp"],
-}
-
-# Region mask per GNM source shape (zone names from _zones). GNM's semantic
-# expressions are FULL-FACE — 'surprise' raises the brows AND drops the jaw —
-# but an ARKit shape must move only its own region (browInnerUp must not
-# touch the mouth). The GNM release ships no painted region maps (the demo
-# ones were hand-authored in Blender and never published), so the smooth
-# landmark-derived zone weight fields stand in for them: each target's delta
-# is multiplied by its zone mask before writing.
-ARKIT_ZONE_MASK = {
-    "wink_left": ("eyes",),
-    "wink_right": ("eyes",),
-    "squint": ("eyes",),
-    "happy": ("eyes", "nose"),          # cheek raise lives between the two
-    "surprise": ("brows",),
-    "snarl": ("nose",),
-    "smile_wide": ("mouth",),
-    "corners_down": ("mouth",),
-    "pucker": ("mouth",),
-    "funneler": ("mouth",),
-    "lips_roll_in": ("mouth",),
-    "mouth_left": ("mouth",),
-    "mouth_right": ("mouth",),
-    "stretch_face": ("mouth", "jaw"),
-    "compress_face": ("mouth",),
-    "blow": ("mouth", "jaw"),           # cheek puff region
-    "tongue_center": ("mouth",),        # tongue verts ride with the mouth zone
-}
+# ARKit-52 blendshape -> the OpenXR shapes (same facial actions, finer split)
+# that add up to it. Mocap tools like Live Link Face match by the ARKit names.
+# Left/right are the subject's own in both sets.
+def _arkit_recipes():
+  one = {
+      "jawOpen": "jaw_drop", "jawForward": "jaw_thrust",
+      "jawLeft": "jaw_sideways_left", "jawRight": "jaw_sideways_right",
+      "mouthClose": "lips_toward", "mouthLeft": "mouth_left",
+      "mouthRight": "mouth_right", "mouthShrugLower": "chin_raiser_b",
+      "mouthShrugUpper": "chin_raiser_t", "tongueOut": "tongue_out",
+  }
+  both = {
+      "browInnerUp": "inner_brow_raiser", "cheekPuff": "cheek_puff",
+      "mouthPucker": "lip_pucker",
+  }
+  sided = {
+      "eyeBlink": "eyes_closed", "eyeSquint": "lid_tightener",
+      "eyeWide": "upper_lid_raiser", "eyeLookUp": "eyes_look_up",
+      "eyeLookDown": "eyes_look_down", "browDown": "brow_lowerer",
+      "browOuterUp": "outer_brow_raiser", "cheekSquint": "cheek_raiser",
+      "noseSneer": "nose_wrinkler", "mouthSmile": "lip_corner_puller",
+      "mouthFrown": "lip_corner_depressor", "mouthDimple": "dimpler",
+      "mouthStretch": "lip_stretcher", "mouthPress": "lip_pressor",
+      "mouthLowerDown": "lower_lip_depressor",
+      "mouthUpperUp": "upper_lip_raiser",
+  }
+  out = {k: [v] for k, v in one.items()}
+  out.update({k: [v + "_l", v + "_r"] for k, v in both.items()})
+  for k, v in sided.items():
+    out[k + "Left"], out[k + "Right"] = [v + "_l"], [v + "_r"]
+  out["mouthFunnel"] = ["lip_funneler_" + c for c in ("lb", "lt", "rb", "rt")]
+  out["mouthRollLower"] = ["lip_suck_lb", "lip_suck_rb"]
+  out["mouthRollUpper"] = ["lip_suck_lt", "lip_suck_rt"]
+  out["eyeLookInLeft"], out["eyeLookOutLeft"] = (
+      ["eyes_look_right_l"], ["eyes_look_left_l"])
+  out["eyeLookInRight"], out["eyeLookOutRight"] = (
+      ["eyes_look_left_r"], ["eyes_look_right_r"])
+  return out
 
 
-# ARKit shapes GNM has no semantic class for, derived from one that contains
-# the motion: (source semantic shape, zones that isolate the wanted part).
-ARKIT_DERIVED = {
-    "jawOpen": ("surprise", ("mouth", "jaw")),   # surprise = brows up + jaw drop
-}
+ARKIT_RECIPES = _arkit_recipes()
+
+# GNM's eyes_look_* move the eyelids only (its eyeballs turn with joints), but
+# an ARKit eyeLook* is expected to turn the eye: (axis, degrees at weight 1),
+# +X = subject's left, so "Out" for the left eye is a turn towards +X.
+# GNM's eyes_closed is modelled on the average head. On other faces the
+# cornea can show through the closed lid, so ARKit's eyeBlink also brings the
+# lid forward, by this much (metres) where it moves most. Measured on 40
+# random heads: eyeball still visible 2-5% of its open area without it, under
+# 0.5% with it.
+_BLINK_FORWARD = 0.003
+
+_EYE_TURN = {"Up": ((-1, 0, 0), 15.0), "Down": ((1, 0, 0), 20.0),
+             "ToLeft": ((0, 1, 0), 22.0), "ToRight": ((0, -1, 0), 22.0)}
+
+
+def _eye_turn(model, neutral, joints, arkit_name):
+  """(V, 3) delta that turns one eyeball for an ARKit ``eyeLook*`` shape."""
+  side = "Left" if arkit_name.endswith("Left") else "Right"
+  way = arkit_name[len("eyeLook"):-len(side)]
+  if way in ("In", "Out"):
+    way = "ToLeft" if (way == "Out") == (side == "Left") else "ToRight"
+  axis, deg = _EYE_TURN[way]
+  part = side.lower() + "_eye"
+  x, y, z = axis
+  k = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]], np.float32)
+  a = np.deg2rad(deg)
+  rot = np.eye(3) + np.sin(a) * k + (1 - np.cos(a)) * (k @ k)
+  sel = np.asarray(model.vertex_group(part)) > 0.5
+  p = neutral[sel] - joints[list(model.joint_names).index(part)]
+  out = np.zeros_like(neutral)
+  out[sel] = p @ rot.T - p
+  return out
+
+
+def arkit_deltas(model, openxr, neutral, joints):
+  """[(ARKit name, (V, 3) delta)] for the 52 shapes, alphabetical."""
+  out = []
+  for name in sorted(ARKIT_RECIPES):
+    d = sum(openxr[src] for src in ARKIT_RECIPES[name])
+    if name.startswith("eyeLook"):
+      d = d + _eye_turn(model, neutral, joints, name)
+    elif name.startswith("eyeBlink"):
+      move = np.linalg.norm(d, axis=1)
+      d = d + np.outer(move / move.max(), [0.0, 0.0, _BLINK_FORWARD])
+    out.append((name, d))
+  return out
+
 
 # Mouth-shape (viseme) targets for audio lip-sync, as weighted recipes over
 # the semantic expressions, masked to the mouth/jaw. Names follow Rhubarb
@@ -234,21 +287,13 @@ VISEMES = {
 }
 
 
-def _side_masks(neutral, left_positive):
-  """Smooth left/right vertex masks across the midline (x=0), ~8 mm blend."""
-  import numpy as np
-  x = np.asarray(neutral, np.float32).reshape(-1, 3)[:, 0]
-  s = np.clip((x / 0.008) * (1.0 if left_positive else -1.0) * 0.5 + 0.5,
-              0.0, 1.0)
-  s = s * s * (3.0 - 2.0 * s)
-  return s, 1.0 - s          # (left_mask, right_mask), each (V,)
-
-
 def export_rig_data(model, out_dir, identity, num_modes=0, sampler=None,
-                    mode_scale=2.0, seed=0, arkit=False, visemes=False,
+                    mode_scale=2.0, seed=0, shapes="semantic", visemes=False,
                     sculpt=None):
   """Write everything Maya needs to bake a self-sufficient rig.
 
+  ``shapes`` picks the face targets: "semantic" (GNM's 20 named expressions),
+  "arkit" (the 52 ARKit blendshapes), "openxr" (GNM's own 68) or None.
   Targets are evaluated at the CURRENT identity with zero pose, so blendshape
   deltas layer correctly under Maya's own LBS. Written to ``out_dir``:
 
@@ -257,12 +302,17 @@ def export_rig_data(model, out_dir, identity, num_modes=0, sampler=None,
     rig_skin_weights.bin      float32 [J*V]  GNM skinning weights
     rig.json                  joints (positions/parents/names), target list
   """
-  import numpy as np  # local: keep module import cheap for availability probe
-
   identity = None if identity is None else np.asarray(identity, np.float32)
   sculpt = None if sculpt is None else np.asarray(sculpt, np.float32)
   neutral = eval_vertices(model, identity=identity, sculpt=sculpt)
   write_vertices(neutral, os.path.join(out_dir, "rig_neutral.bin"))
+
+  # Joints at THIS identity: template + identity basis (what GNM's own LBS
+  # uses — joint_regressor exists in the npz but is unused by the pipeline).
+  joints = np.asarray(model.template_joint_positions, np.float32)  # (J, 3)
+  if identity is not None:
+    jib = np.asarray(model.joint_identity_basis, np.float32)       # (I, J, 3)
+    joints = joints + np.einsum("i,ijk->jk", identity, jib)
 
   targets = []
 
@@ -275,53 +325,22 @@ def export_rig_data(model, out_dir, identity, num_modes=0, sampler=None,
     write_target(name, eval_vertices(model, identity=identity,
                                      expression=expr_vec, sculpt=sculpt))
 
-  # 20 semantic expression targets (fixed per-class seed => reproducible bake).
-  if sampler is not None:
+  if shapes in ("arkit", "openxr"):
+    openxr = load_openxr()
+    for name, d in (openxr.items() if shapes == "openxr"
+                    else arkit_deltas(model, openxr, neutral, joints)):
+      write_target(name, neutral + d)
+
+  if sampler is not None and (shapes == "semantic" or visemes):
     import _semantic
-    if arkit:
-      # Which world side is the performer's Left? Read it off wink_left's
-      # displacement instead of assuming an axis convention.
-      wl = _semantic.EXPRESSION.index("wink_left")
-      d = (eval_vertices(model, identity=identity,
-                         expression=sampler.sample_expression(
-                             wl, seed=seed + wl), sculpt=sculpt) - neutral)
-      mag = np.linalg.norm(d, axis=1)
-      cx = float((neutral[:, 0] * mag).sum() / max(float(mag.sum()), 1e-12))
-      left_positive = cx > 0.0  # wink_left moves the performer's-left side
-      lmask, rmask = _side_masks(neutral, left_positive)
-    for i, name in enumerate(_semantic.EXPRESSION):
-      expr_vec = sampler.sample_expression(i, seed=seed + i)
-      if not arkit or name not in ARKIT_MAP:
-        add_target(name, expr_vec)
-        continue
-      arkit_names = ARKIT_MAP[name]
-      verts = eval_vertices(model, identity=identity, expression=expr_vec,
-                            sculpt=sculpt)
-      delta = verts - neutral
-      zones = ARKIT_ZONE_MASK.get(name)
-      if zones:  # confine the full-face GNM shape to its ARKit region
-        import _zones
-        # Tighter falloff than the sculpt zones so neighboring regions'
-        # masks barely overlap (browInnerUp must not brush the mouth).
-        zw = _zones.zone_weights(model, list(zones), shrink=0.7)
-        delta = delta * zw[:, None]
-      if len(arkit_names) == 1:
-        write_target(arkit_names[0], neutral + delta)
-      else:  # split one symmetric shape into ARKit Left/Right halves
-        for out_name, mask in zip(arkit_names, (lmask, rmask)):
-          write_target(out_name, neutral + mask[:, None] * delta)
 
-    def _semantic_vec(name):
-      return sampler.sample_expression(_semantic.EXPRESSION.index(name),
-                                       seed=seed + _semantic.EXPRESSION.index(name))
+    def semantic_vec(name):  # fixed per-class seed => reproducible bake
+      i = _semantic.EXPRESSION.index(name)
+      return sampler.sample_expression(i, seed=seed + i)
 
-    if arkit:  # derived shapes (e.g. jawOpen carved out of 'surprise')
-      import _zones
-      for out_name, (src, zones) in ARKIT_DERIVED.items():
-        verts = eval_vertices(model, identity=identity,
-                              expression=_semantic_vec(src), sculpt=sculpt)
-        zw = _zones.zone_weights(model, list(zones), shrink=0.7)
-        write_target(out_name, neutral + (verts - neutral) * zw[:, None])
+    if shapes == "semantic":
+      for name in _semantic.EXPRESSION:
+        add_target(name, semantic_vec(name))
 
     if visemes:  # mouth shapes for audio lip-sync (scene/animate.py)
       import _zones
@@ -329,7 +348,7 @@ def export_rig_data(model, out_dir, identity, num_modes=0, sampler=None,
       for vname, recipe in VISEMES.items():
         vec = np.zeros(model.expression_dim, np.float32)
         for src, wgt in recipe:
-          vec += float(wgt) * np.asarray(_semantic_vec(src), np.float32)
+          vec += float(wgt) * np.asarray(semantic_vec(src), np.float32)
         verts = eval_vertices(model, identity=identity, expression=vec,
                               sculpt=sculpt)
         write_target(vname, neutral + (verts - neutral) * zw[:, None])
@@ -346,13 +365,6 @@ def export_rig_data(model, out_dir, identity, num_modes=0, sampler=None,
         vec[k] = float(mode_scale)
         add_target(expr_names[k], vec)
 
-  # Joints at THIS identity: template + identity basis (what GNM's own LBS
-  # uses — joint_regressor exists in the npz but is unused by the pipeline).
-  tj = np.asarray(model.template_joint_positions, np.float32)   # (J, 3)
-  if identity is not None:
-    jib = np.asarray(model.joint_identity_basis, np.float32)    # (I, J, 3)
-    tj = tj + np.einsum("i,ijk->jk", identity, jib)
-  joints = tj.tolist()
   weights = np.asarray(model.skinning_weights, "<f4")            # (J, V)
   weights.reshape(-1).tofile(os.path.join(out_dir, "rig_skin_weights.bin"))
 
@@ -361,7 +373,7 @@ def export_rig_data(model, out_dir, identity, num_modes=0, sampler=None,
       "num_vertices": int(model.num_vertices),
       "joint_names": list(model.joint_names),
       "joint_parents": [int(p) for p in np.asarray(model.joint_parent_indices)],
-      "joint_positions": joints,
+      "joint_positions": joints.tolist(),
       "targets": targets,
   }
   with open(os.path.join(out_dir, "rig.json"), "w") as f:

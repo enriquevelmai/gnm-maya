@@ -45,8 +45,9 @@ def _pump(times=3):
 
 class MayaProgress(object):
 
-  def __init__(self, title, maximum=100):
+  def __init__(self, title, maximum=100, cancellable=False):
     self.title = title
+    self.cancellable = cancellable  # Esc / the window's Cancel stops the job
     self.maximum = max(1, int(maximum))
     self.enabled = not mc.about(batch=True)
 
@@ -54,7 +55,8 @@ class MayaProgress(object):
     if self.enabled:
       try:
         mc.progressWindow(title=self.title, status="%s…" % self.title, min=0,
-                            max=self.maximum, progress=0, isInterruptable=False)
+                            max=self.maximum, progress=0,
+                            isInterruptable=self.cancellable)
         # Give the freshly-created window room to actually paint before the
         # caller starts blocking the main thread (otherwise it shows white).
         _pump()
@@ -73,6 +75,14 @@ class MayaProgress(object):
       _pump(times=1)  # repaint the new value/status before we block again
     except Exception:
       pass
+
+  def cancelled(self):
+    if not (self.enabled and self.cancellable):
+      return False
+    try:
+      return bool(mc.progressWindow(query=True, isCancelled=True))
+    except Exception:
+      return False
 
   def __exit__(self, *exc):
     if self.enabled:

@@ -1,9 +1,13 @@
 """Check the upstream google/GNM repo for updates and refresh the vendored copy.
 
 The vendored repo lives at ``external/gnm_repo`` and its installed commit is
-recorded in ``external/GNM_version.json``. Update = download the branch zip from
-GitHub, replace ``gnm_repo``, and rewrite the version file. Uses only stdlib
-(urllib/json/zipfile), so it runs directly under mayapy.
+recorded in ``external/GNM_version.json``. Update = download that commit's zip
+from GitHub, replace ``gnm_repo``, check that the model still loads with it
+(otherwise the previous copy is put back), and rewrite the version file. Uses
+only stdlib (urllib/json/zipfile), so it runs directly under mayapy.
+
+Only Google's CODE comes from here. The model files are pinned separately in
+``models.py``, so an update never changes existing heads or the shape gallery.
 """
 
 from __future__ import annotations
@@ -24,6 +28,12 @@ logger = logging.getLogger(__name__)
 
 REPO = "google/GNM"
 BRANCH = "main"
+# What a fresh install gets: the commit this version of the tool was tested
+# with. "Check for GNM Model Updates" offers whatever is newer on BRANCH.
+TESTED = {"sha": "8c50a6bcbe1d6288685bf84a17790849b83a9c16",
+          "date": "2026-12-17T13:36:18-08:00"}
+# Bundled example photos/videos: big, unused here.
+_SKIP = ("/gnm/prediction/fitter/sample_data/",)
 _UA = {"User-Agent": "gnm-maya-updater"}
 
 _VERSION_FILE = os.path.join(config.EXTERNAL_DIR, "GNM_version.json")
@@ -64,12 +74,25 @@ def check():
   }
 
 
-def download_and_install(timeout=180):
-  """Download the branch zip and replace the vendored repo. Returns latest info."""
+def _check_loads():
+  """Raise if the model does not load with the code now in gnm_repo."""
+  from gnm_maya.services import bootstrap, models
+  if not (bootstrap.runtime_available() and models.available("head")):
+    return  # mid-setup: nothing to load yet
+  bootstrap._run([bootstrap.runtime_python(), "-c",
+                  "import sys; sys.path.insert(0, sys.argv[1]); "
+                  "import _gnm_core as c; c.eval_vertices(c.load_model())",
+                  config.EXTERNAL_DIR], "Loading the model with the new code")
+
+
+def download_and_install(timeout=180, commit=None):
+  """Install ``commit`` ({"sha", "date"}; default: the newest one) as the
+  vendored repo. Returns that commit."""
   if not os.access(config.EXTERNAL_DIR, os.W_OK):
     raise RuntimeError("Module folder is not writable: %s" % config.EXTERNAL_DIR)
 
-  url = "https://github.com/%s/archive/refs/heads/%s.zip" % (REPO, BRANCH)
+  latest = commit or latest_commit()
+  url = "https://github.com/%s/archive/%s.zip" % (REPO, latest["sha"])
   logger.info("Downloading %s ...", url)
   req = urllib.request.Request(url, headers=_UA)
   with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -78,7 +101,8 @@ def download_and_install(timeout=180):
   tmp = tempfile.mkdtemp(prefix="gnm_update_")
   try:
     with zipfile.ZipFile(io.BytesIO(blob)) as z:
-      z.extractall(tmp)
+      z.extractall(tmp, [n for n in z.namelist()
+                         if not any(s in n for s in _SKIP)])
     roots = [d for d in os.listdir(tmp) if os.path.isdir(os.path.join(tmp, d))]
     if not roots:
       raise RuntimeError("Downloaded archive was empty.")
@@ -86,42 +110,35 @@ def download_and_install(timeout=180):
     if not os.path.isdir(os.path.join(src, "gnm")):
       raise RuntimeError("Downloaded archive is not a GNM repo (no gnm/).")
 
+    # The resident worker runs from the old copy; release it first.
+    try:
+      from gnm_maya.core import worker
+      worker.shutdown_worker()
+    except Exception:
+      pass
+
     # Replace the vendored repo atomically-ish: move new in, then drop old.
     old = _VENDOR_DIR + "_old"
     if os.path.isdir(old):
       shutil.rmtree(old, ignore_errors=True)
     if os.path.isdir(_VENDOR_DIR):
       os.rename(_VENDOR_DIR, old)
-    shutil.move(src, _VENDOR_DIR)
+    try:
+      shutil.move(src, _VENDOR_DIR)
+      _check_loads()
+    except Exception:
+      if os.path.isdir(old):  # never leave the tool without a working model
+        shutil.rmtree(_VENDOR_DIR, ignore_errors=True)
+        os.rename(old, _VENDOR_DIR)
+        logger.warning("The new GNM did not work; the previous one is back.")
+      raise
     shutil.rmtree(old, ignore_errors=True)
   finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
-  latest = latest_commit()
   with open(_VERSION_FILE, "w") as f:
     json.dump({"repo": REPO, "branch": BRANCH,
                "sha": latest["sha"], "date": latest["date"]}, f, indent=2)
-
-  # Drop the resident model worker so the next use loads the new files.
-  try:
-    from gnm_maya.core import worker
-    worker.shutdown_worker()
-  except Exception:
-    pass
-
-  # A model update can change/add shapes: mark the local shape gallery stale
-  # so the next panel open re-renders it (bootstrap.gallery_available()).
-  try:
-    from gnm_maya.services import bootstrap
-    manifest_path = os.path.join(bootstrap.GALLERY_DIR, "manifest.json")
-    with open(manifest_path) as f:
-      m = json.load(f)
-    m["stale"] = True
-    with open(manifest_path, "w") as f:
-      json.dump(m, f, indent=2)
-    logger.info("Shape gallery marked stale (re-renders on next panel open).")
-  except Exception:
-    pass  # no gallery yet — nothing to invalidate
 
   logger.info("Updated GNM to %s (%s)", short(latest["sha"]), latest["date"])
   return latest
@@ -152,7 +169,7 @@ def show_update_dialog(parent=None):
       title="GNM Update available",
       message=("A newer GNM is available.\n\n"
                "Installed: %s (%s)\nLatest:    %s (%s)\n\n"
-               "Download (~40 MB) and install now?"
+               "Download (~50 MB) and install now?"
                % (short(info["installed_sha"]), info["installed_date"] or "?",
                   short(info["latest_sha"]), info["latest_date"])),
       button=["Download", "Cancel"], defaultButton="Download",

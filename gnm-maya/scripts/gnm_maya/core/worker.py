@@ -224,29 +224,19 @@ class GnmWorker(object):
       req["prior"] = [float(x) for x in prior]
     return self._sample(req)
 
-  def fit_photo(self, image_path=None, landmarks=None, order="ibug", lam=2.0):
-    """Fit identity coefficients to a photo (or 68 pre-detected landmarks)."""
-    req = {"cmd": "fit", "lam": float(lam)}
-    if image_path:
-      req["image"] = str(image_path)
-    else:
-      req["landmarks"] = [[float(a), float(b)] for a, b in landmarks]
-      req["order"] = order
-    return self._sample(req)
-
-  def bake(self, identity=None, num_modes=0, semantic=True, seed=0,
-           arkit=False, visemes=False, sculpt=None):
+  def bake(self, identity=None, num_modes=0, shapes="semantic", seed=0,
+           visemes=False, sculpt=None):
     """Export rig data (targets/weights/joints) into the session dir.
 
-    ``arkit`` renames/splits the semantic targets to ARKit-52 blendshape
-    names (Live Link Face conventions); ``visemes`` adds the mouth-shape
-    targets used by audio lip-sync. Returns the parsed rig.json metadata.
+    ``shapes`` picks the face targets: "semantic" (20 named expressions),
+    "arkit" (the 52 ARKit blendshapes, Live Link Face names), "openxr" (GNM's
+    68) or None; ``visemes`` adds the mouth-shape targets used by audio
+    lip-sync. Returns the parsed rig.json metadata.
     """
     if not self.alive():
       raise RuntimeError("GNM server has exited.")
     req = {"cmd": "bake", "num_modes": int(num_modes),
-           "semantic": bool(semantic), "seed": int(seed),
-           "arkit": bool(arkit), "visemes": bool(visemes)}
+           "shapes": shapes, "seed": int(seed), "visemes": bool(visemes)}
     if sculpt:
       req["sculpt"] = str(sculpt)
     if identity is not None:

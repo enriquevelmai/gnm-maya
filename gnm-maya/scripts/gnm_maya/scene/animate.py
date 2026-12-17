@@ -1,4 +1,5 @@
-"""Keyframe helpers for baked GNM rigs: audio lip-sync and idle motion.
+"""Keyframe helpers for baked GNM rigs: audio lip-sync, idle motion, and a
+performance tracked from video.
 
 Works on the blendShape + joints that scene/rig.bake_rig creates (targets are
 addressed by their alias names, e.g. ``viseme_C`` or ``eyeBlinkLeft``).
@@ -7,6 +8,7 @@ addressed by their alias names, e.g. ``viseme_C`` or ``eyeBlinkLeft``).
 from __future__ import annotations
 
 import logging
+import math
 import random
 
 from maya import cmds as mc
@@ -128,3 +130,136 @@ def idle(transform, start, end, blinks=True, sway=True, seed=0):
         t += rng.uniform(1.5, 3.0) * fps
   logger.info("Idle: %d keys on %s", keys, transform)
   return keys
+
+
+# --- performance from video ---------------------------------------------------
+
+JOINTS = ("neck", "head", "left_eye", "right_eye")  # GNM's order
+
+
+def _euler(rotvec, near=None):
+  """GNM axis-angle -> Maya XYZ euler (radians), continuous with ``near``."""
+  import maya.api.OpenMaya as om2
+  angle = math.sqrt(sum(c * c for c in rotvec))
+  if angle < 1e-9:
+    e = om2.MEulerRotation(0.0, 0.0, 0.0)
+  else:
+    axis = om2.MVector(*[c / angle for c in rotvec])
+    e = om2.MQuaternion(angle, axis).asEulerRotation()
+  if near is not None:
+    e = e.closestSolution(om2.MEulerRotation(*near))
+  return (e.x, e.y, e.z)
+
+
+def _curve(node, attr, frames, values):
+  """Key ``node.attr`` at whole ``frames`` in one call (replaces old keys).
+  Rotations are radians, as the API expects."""
+  import maya.api.OpenMaya as om2
+  import maya.api.OpenMayaAnim as oma
+  mc.cutKey(node, attribute=attr, clear=True)
+  sel = om2.MSelectionList()
+  sel.add("%s.%s" % (node, attr))
+  fn = oma.MFnAnimCurve()
+  fn.create(sel.getPlug(0))
+  unit = om2.MTime.uiUnit()
+  times = om2.MTimeArray()
+  for f in frames:
+    times.append(om2.MTime(float(f), unit))
+  fn.addKeys(times, om2.MDoubleArray([float(v) for v in values]),
+             oma.MFnAnimCurve.kTangentLinear, oma.MFnAnimCurve.kTangentLinear)
+
+
+def apply_performance(transform, result, start_frame=None, camera=True):
+  """Key a tracked ``result`` (services/prediction.run on a video) on a rig
+  baked with the OpenXR shapes: its 68 targets, and the neck / head / eye
+  joints. Returns (first frame, last frame, camera or None).
+
+  The clip is resampled to the scene's frame rate so keys land on whole
+  frames. The head starts where the rig stands, facing the camera as it did
+  in the first tracked frame; ``camera`` adds the matching camera, which sees
+  the head the way the video does.
+  """
+  blend = blendshape_of(transform)
+  have = set(target_names(blend))
+  names = [n for n in result["openxr_names"] if n in have]
+  if not names:
+    raise RuntimeError("That rig has no OpenXR targets. Bake it with "
+                       "'OpenXR 68' face shapes.")
+  joints = ["%s_%s" % (transform, j) for j in JOINTS]
+  missing = [j for j in joints if not mc.objExists(j)]
+  if missing:
+    raise RuntimeError("Rig joint not found: %s" % missing[0])
+
+  good = [i for i, ok in enumerate(result["valid"]) if ok]
+  if len(good) < 2:
+    raise RuntimeError("The face was found in fewer than two frames.")
+  first, last = good[0], good[-1]
+  fps, clip_fps = scene_fps(), float(result["fps"]) or 24.0
+  start = (float(round(mc.currentTime(query=True))) if start_frame is None
+           else float(start_frame))
+  count = int(math.floor((last - first) / clip_fps * fps)) + 1
+
+  def sample(rows, k):
+    """Row at scene frame ``k``: linear between the two nearest good frames
+    (also across frames where the face was lost)."""
+    x = first + k * clip_fps / fps
+    hi = next(i for i in good if i >= x - 1e-6)
+    lo = max(i for i in good if i <= hi and i <= x + 1e-6)
+    if hi == lo:
+      return list(rows[lo])
+    t = (x - lo) / float(hi - lo)
+    return [a + (b - a) * t for a, b in zip(rows[lo], rows[hi])]
+
+  frames = [start + k for k in range(count)]
+  column = {n: i for i, n in enumerate(result["openxr_names"])}
+  weights = [sample(result["openxr"], k) for k in range(count)]
+  for n in names:
+    vals = [w[column[n]] for w in weights]
+    if max(vals) < 0.02:  # never used in this clip: keep the curve list short
+      mc.cutKey(blend, attribute=n, clear=True)
+      mc.setAttr("%s.%s" % (blend, n), 0.0)
+      continue
+    _curve(blend, n, frames, vals)
+
+  for j, joint in enumerate(joints):
+    near, rows = None, []
+    for k in range(count):
+      near = _euler(sample([r[j] for r in result["rotations"]], k), near)
+      rows.append(near)
+    for a, axis in enumerate("XYZ"):
+      _curve(joint, "rotate" + axis, frames, [r[a] for r in rows])
+
+  # The root moves relative to the first tracked frame, in scene units.
+  rest = mc.getAttr(joints[0] + ".translate")[0]
+  origin = result["translation"][first]
+  moves = [sample(result["translation"], k) for k in range(count)]
+  for a, axis in enumerate("XYZ"):
+    _curve(joints[0], "translate" + axis, frames,
+           [rest[a] + m[a] - origin[a] for m in moves])
+
+  cam = None
+  if camera:
+    cam = _matching_camera(transform, result, origin)
+  mc.playbackOptions(minTime=frames[0], maxTime=frames[-1])
+  mc.currentTime(frames[0])
+  logger.info("Performance: %d frames keyed on %s", count, transform)
+  return frames[0], frames[-1], cam
+
+
+def _matching_camera(transform, result, origin):
+  """A camera standing where the video's camera was, relative to the head."""
+  name = transform + "_camera"
+  if mc.objExists(name):
+    mc.delete(name)
+  cam = mc.rename(mc.camera()[0], name)
+  shape = mc.listRelatives(cam, shapes=True)[0]
+  w, h = result["image_size"]
+  aperture = mc.getAttr(shape + ".horizontalFilmAperture")  # inches
+  mc.setAttr(shape + ".verticalFilmAperture", aperture * h / float(w))
+  mc.setAttr(shape + ".focalLength",
+             float(result["focal"]) / w * aperture * 25.4)
+  mc.setAttr(shape + ".filmFit", 1)  # horizontal
+  mc.setAttr(shape + ".nearClipPlane", 0.01)
+  # GNM's camera sits at the origin looking down -Z, like Maya's default.
+  mc.setAttr(cam + ".translate", *[-c for c in origin])
+  return cam

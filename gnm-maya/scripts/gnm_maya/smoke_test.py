@@ -206,17 +206,64 @@ def run():
     os.remove(png)
     print("[ok] worker render op writes thumbnails")
 
-    # ARKit bake: semantic targets renamed/split to ARKit-52 conventions
+    # ARKit bake: the full 52, built from GNM's own OpenXR shapes
     meta_rig = _worker_mod.get_worker().bake(identity=head.identity,
-                                             semantic=True, arkit=True)
+                                             shapes="arkit")
     names = {t["name"] for t in meta_rig["targets"]}
+    assert len(names) == 52, "expected 52 ARKit targets, got %d" % len(names)
     for expect in ("eyeBlinkLeft", "eyeBlinkRight", "mouthSmileLeft",
                    "mouthSmileRight", "mouthPucker", "cheekPuff",
-                   "tongueOut"):
+                   "tongueOut", "jawOpen", "eyeLookOutLeft", "browInnerUp"):
       assert expect in names, "missing ARKit target %s (have %s)" % (
           expect, sorted(names))
-    assert "wink_left" not in names, "wink_left should be renamed for ARKit"
-    print("[ok] ARKit bake: %d targets incl. L/R splits" % len(names))
+    print("[ok] ARKit bake: %d targets" % len(names))
+
+    # Second UV set: one UDIM tile per part.
+    assert "udim" in (mc.polyUVSet(name, query=True, allUVSets=True) or []), \
+        "udim UV set missing"
+    assert mc.polyUVSet(name, query=True, currentUVSet=True)[0] != "udim", \
+        "the classic layout must stay the current UV set"
+    print("[ok] udim UV set present, classic layout still current")
+
+    # OpenXR rig + a tracked performance (synthetic: 12 video frames at 12
+    # fps, one of them without a face) keyed on it.
+    from gnm_maya.scene import animate as _animate, rig as _rig
+    head.reset_all()
+    xr = head.topology.meta["openxr_names"]
+    assert len(xr) == 68, "expected 68 OpenXR names, got %d" % len(xr)
+    rig_name = _rig.bake_rig(head, shapes="openxr", name="gnm_smoke_xr")
+    blend = _animate.blendshape_of(rig_name)
+    assert set(xr) <= set(_animate.target_names(blend)), "OpenXR targets missing"
+    n = 12
+    jaw = xr.index("jaw_drop")
+    perf = {
+        "openxr_names": xr, "fps": 12.0, "focal": 1200.0,
+        "image_size": [960, 540], "valid": [i != 5 for i in range(n)],
+        "openxr": [[i / float(n - 1) if c == jaw else 0.0
+                    for c in range(68)] for i in range(n)],
+        "rotations": [[[0.0, 0.02 * i, 0.0]] + [[0.0, 0.0, 0.0]] * 3
+                      for i in range(n)],
+        "translation": [[0.001 * i, 0.0, -0.5] for i in range(n)],
+    }
+    mc.currentUnit(time="film")
+    first, last, cam = _animate.apply_performance(rig_name, perf,
+                                                  start_frame=10)
+    assert (first, last) == (10.0, 32.0), "frame range %s-%s" % (first, last)
+    mc.currentTime(last)
+    assert abs(mc.getAttr(blend + ".jaw_drop") - 1.0) < 1e-4, "jaw_drop key"
+    ry = mc.getAttr(rig_name + "_neck.rotateY")
+    assert abs(ry - 57.29578 * 0.22) < 1e-3, "neck rotation key: %s" % ry
+    mc.currentTime(first)
+    moved = mc.getAttr(rig_name + "_neck.translateX")
+    mc.currentTime(last)
+    assert abs(mc.getAttr(rig_name + "_neck.translateX") - moved - 0.011) \
+        < 1e-5, "root translation is relative to the first frame"
+    assert not mc.keyframe(blend, attribute="tongue_out", query=True), \
+        "unused shapes must stay unkeyed"
+    assert cam and abs(mc.getAttr(cam + ".translateZ") - 0.5) < 1e-6, "camera"
+    mc.delete(rig_name, cam)
+    mc.delete(mc.ls(rig_name + "_*", type="joint") or [])
+    print("[ok] OpenXR rig + video performance keyed (%d-%d)" % (first, last))
 
     # Build the real panel headlessly (mayapy ships PySide): catches missing
     # slots / broken layouts that only show up when the window is created.

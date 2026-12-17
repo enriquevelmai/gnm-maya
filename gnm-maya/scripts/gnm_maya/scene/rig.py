@@ -1,16 +1,16 @@
 """Bake a self-sufficient, keyframable Maya rig from a GNM head.
 
 Produces a new mesh with:
-  - a blendShape node whose targets are the 20 semantic expressions (and/or
-    top-N raw basis modes) — native, keyframable, undo-able sliders
+  - a blendShape node whose targets are face shapes (GNM's 20 named
+    expressions, the 52 ARKit blendshapes or GNM's 68 OpenXR ones) and/or
+    top-N raw basis modes — native, keyframable, undo-able sliders
   - a joint chain (neck -> head -> eyes) skinned with GNM's own weights
 
 The result needs no GNM runtime: it's plain Maya geometry + deformers, ready
 for animation and FBX export.
 
-Faithfulness note: GNM adds pose correctives (pose-dependent shape deltas)
-before its LBS; Maya's plain LBS skips those, so large neck/eye rotations
-deviate slightly from GNM's exact output.
+GNM's pose correctives are zero in the released head, so Maya's plain skinning
+reproduces GNM's own posed output.
 """
 
 from __future__ import annotations
@@ -43,19 +43,28 @@ def _read_weights(session_dir, num_joints, num_vertices):
 
 
 def bake_rig(head, num_modes=0, semantic=True, name=None, arkit=False,
-             visemes=False):
+             visemes=False, shapes=None, identity=None):
   """Bake ``head`` (a GnmHead) into a rigged mesh. Returns the new transform.
 
-  ``arkit`` names (and, for symmetric shapes, L/R-splits) the semantic
-  targets to ARKit-52 blendshape conventions, so mocap tools like Live Link
-  Face can drive the exported rig by name. ``visemes`` adds the mouth-shape
-  targets that scene/animate.lip_sync keys from audio.
+  ``shapes`` picks the face targets: "semantic" (GNM's 20 named expressions),
+  "arkit" (the 52 ARKit blendshapes, so mocap tools like Live Link Face can
+  drive the exported rig by name), "openxr" (GNM's own 68, the ones a video
+  is tracked with) or "none". Left out, the older ``semantic`` / ``arkit``
+  flags decide. ``visemes`` adds the mouth-shape targets that
+  scene/animate.lip_sync keys from audio. ``identity`` bakes another face
+  than the head's own (a video's performer); the head's sculpt layer is then
+  left out, since it belongs to the head's face.
   """
   worker = head.worker
   topo = head.topology
-  meta = worker.bake(identity=head.identity, num_modes=num_modes,
-                     semantic=semantic, arkit=arkit, visemes=visemes,
-                     sculpt=getattr(head, "_sculpt_path", None))
+  if shapes is None:
+    shapes = "arkit" if arkit and semantic else (
+        "semantic" if semantic else "none")
+  meta = worker.bake(
+      identity=head.identity if identity is None else identity,
+      num_modes=num_modes, shapes=None if shapes == "none" else shapes,
+      visemes=visemes,
+      sculpt=getattr(head, "_sculpt_path", None) if identity is None else None)
   sess = worker.session_dir
   name = name or (head.transform + "_rig")
 
@@ -74,9 +83,8 @@ def bake_rig(head, num_modes=0, semantic=True, name=None, arkit=False,
         prog.set(i, "Target %d/%d: %s" % (i + 1, len(meta["targets"]),
                                           tgt["name"]))
         tgt_verts = _read_verts(sess, tgt["file"])
-        tgt_transform = _build.build_mesh(topo, tgt_verts,
-                                          name="%s_tgt_%s" % (name,
-                                                              tgt["name"]))
+        tgt_transform = _build.build_shape(topo, tgt_verts,
+                                           "%s_tgt_%s" % (name, tgt["name"]))
         mc.blendShape(blend, edit=True,
                         target=(transform, i, tgt_transform, 1.0))
         mc.aliasAttr(tgt["name"], "%s.w[%d]" % (blend, i))

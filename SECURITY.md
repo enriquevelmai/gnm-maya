@@ -12,9 +12,13 @@ module's own folder):
 
 - The official python.org embeddable CPython (Windows) or builds a venv from
   your local `python3` (Linux/macOS)
-- Python packages from PyPI (numpy, h5py, and optionally the
-  MediaPipe/OpenCV photo-fitting stack)
-- The [google/GNM](https://github.com/google/GNM) repository (model weights)
+- Python packages from PyPI (numpy and, optionally, the photo / video
+  tracking stack: JAX, LiteRT, OpenCV, SciPy)
+- The [google/GNM](https://github.com/google/GNM) repository (Google's code,
+  by exact commit)
+- The GNM v4 model files from Google's
+  [Hugging Face repositories](https://huggingface.co/google/gnm-v4), each
+  pinned to an exact revision and verified by SHA-256
 - Its own updates from this repository (GitHub Releases by default)
 
 It never runs code from anywhere else, and never sends data anywhere — the

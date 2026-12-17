@@ -180,16 +180,22 @@ class GnmPanel(QtWidgets.QWidget):
         "average template — identity, expression, pose and translation all "
         "zeroed.<br>With nothing selected, resets this panel's head.")
     icons.decorate(self.reset_btn, "restart", 16)
-    self.fit_btn = QtWidgets.QPushButton("Fit from Photo…")
+    self.fit_btn = QtWidgets.QPushButton("From Photo…")
     self.fit_btn.setToolTip(
-        "<b>Fit from photo</b><br>Detect 68 facial landmarks in a photo "
-        "(MediaPipe, runs locally) and solve the identity coefficients to "
-        "match them.<br>Produces a likeness, not an exact scan.")
+        "<b>Head from photo</b><br>Rebuild the person in a photo with "
+        "Google's GNM face tracker. Pick several photos of the same person "
+        "for a better likeness.<br>Runs on this computer, about half a "
+        "minute. Esc cancels.")
     icons.decorate(self.fit_btn, "photo_camera", 16)
+    self.fit_expr_chk = QtWidgets.QCheckBox("With expression")
+    self.fit_expr_chk.setChecked(True)
+    self.fit_expr_chk.setToolTip(
+        "<b>With expression</b><br>Also copy the face the person is making "
+        "in the (first) photo. Off = their neutral face.")
     self.bake_btn = QtWidgets.QPushButton("Bake Rig")
     self.bake_btn.setToolTip(
         "<b>Bake rig</b><br>Convert this head into a self-sufficient rigged "
-        "mesh:<br>• blendShape with the 20 named expressions (keyframable)"
+        "mesh:<br>• blendShape with the chosen face shapes (keyframable)"
         "<br>• neck/head/eye joints skinned with GNM's weights<br>The result "
         "needs no GNM runtime and exports to FBX.")
     icons.decorate(self.bake_btn, "cube", 16)
@@ -482,11 +488,16 @@ class GnmPanel(QtWidgets.QWidget):
 
     if not sem.get("available"):
       msg = QtWidgets.QLabel(
-          "Semantic sampler unavailable — it needs the decoder models in the "
-          "vendored GNM repo and 'h5py' in the runtime. Update GNM or rebuild "
-          "the runtime to enable Sample/Blend.")
+          "Semantic sampler unavailable — its decoder models are missing "
+          "from the GNM download. Run GNM > Check for GNM Model Updates to "
+          "enable Sample/Blend.")
       msg.setWordWrap(True)
       v.addWidget(msg)
+      row = QtWidgets.QHBoxLayout()
+      row.addStretch(1)
+      row.addWidget(self.fit_expr_chk)
+      row.addWidget(self.fit_btn)
+      v.addLayout(row)
       areas = CollapsibleFrame("Areas", expanded=True)
       areas.content_layout().addWidget(self._area_box())
       v.addWidget(areas)
@@ -557,6 +568,7 @@ class GnmPanel(QtWidgets.QWidget):
     self.desc_edit.returnPressed.connect(self._apply_description)
     g.addWidget(self.desc_edit, 2, 0, 1, 6)
     g.addWidget(desc_btn, 2, 6, 1, 2)
+    g.addWidget(self.fit_expr_chk, 3, 4, 1, 2)
     g.addWidget(self.fit_btn, 3, 6, 1, 2)
     g.setColumnStretch(1, 1)
     g.setColumnStretch(3, 1)
@@ -1331,15 +1343,17 @@ class GnmPanel(QtWidgets.QWidget):
     # --- Bake Rig ---------------------------------------------------------------
     bake = CollapsibleFrame("Bake Rig", expanded=True)
     g = QtWidgets.QGridLayout()
-    self.bake_sem_chk = QtWidgets.QCheckBox("20 named expressions")
-    self.bake_sem_chk.setChecked(True)
-    self.bake_sem_chk.setToolTip("One blendShape target per semantic "
-                                 "expression (happy, wink_left, …).")
-    self.bake_arkit_chk = QtWidgets.QCheckBox("ARKit-52 names")
-    self.bake_arkit_chk.setToolTip(
-        "<b>ARKit-52 target names</b><br>Rename the expressions to Live Link "
-        "Face blendshapes (eyeBlinkLeft, jawOpen, mouthSmileLeft/Right, …), "
-        "region-masked and L/R-split so mocap can drive them by name.")
+    self.bake_shapes = QtWidgets.QComboBox()
+    for label, key in (("20 named expressions", "semantic"),
+                       ("ARKit 52", "arkit"), ("OpenXR 68", "openxr"),
+                       ("None", "none")):
+      self.bake_shapes.addItem(label, key)
+    self.bake_shapes.setToolTip(
+        "<b>Face shapes</b><br>The blendShape targets of the rig:<br>"
+        "• <b>20 named expressions</b>: happy, wink_left, …<br>"
+        "• <b>ARKit 52</b>: eyeBlinkLeft, jawOpen, … for Live Link Face and "
+        "other face mocap<br>"
+        "• <b>OpenXR 68</b>: GNM's own set, the one From Video keys")
     self.bake_visemes_chk = QtWidgets.QCheckBox("Visemes (lip-sync)")
     self.bake_visemes_chk.setChecked(True)
     self.bake_visemes_chk.setToolTip(
@@ -1350,8 +1364,8 @@ class GnmPanel(QtWidgets.QWidget):
     self.bake_modes_spin.setToolTip(
         "Also bake the first N basis modes of EACH region as targets "
         "(left_eye_region_000, …). 0 = none.")
-    g.addWidget(self.bake_sem_chk, 0, 0)
-    g.addWidget(self.bake_arkit_chk, 0, 1)
+    g.addWidget(QtWidgets.QLabel("Face shapes"), 0, 0)
+    g.addWidget(self.bake_shapes, 0, 1)
     g.addWidget(self.bake_visemes_chk, 0, 2)
     g.addWidget(QtWidgets.QLabel("Basis modes / region"), 1, 0)
     g.addWidget(self.bake_modes_spin, 1, 1)
@@ -1359,6 +1373,45 @@ class GnmPanel(QtWidgets.QWidget):
     g.setColumnStretch(3, 1)
     bake.content_layout().addLayout(g)
     v.addWidget(bake)
+
+    # --- From Video -----------------------------------------------------------
+    vid = CollapsibleFrame("From Video  (a filmed face → keyed rig)",
+                           expanded=True)
+    h = QtWidgets.QHBoxLayout()
+    self.video_start = QtWidgets.QDoubleSpinBox()
+    self.video_start.setRange(0.0, 36000.0)
+    self.video_start.setSuffix(" s")
+    self.video_start.setToolTip("<b>Start</b><br>Where in the clip to begin, "
+                                "in seconds.")
+    self.video_len = QtWidgets.QDoubleSpinBox()
+    self.video_len.setRange(0.0, 60.0)
+    self.video_len.setValue(5.0)
+    self.video_len.setSuffix(" s")
+    self.video_len.setToolTip(
+        "<b>Length</b><br>How many seconds to track (0 = to the end of the "
+        "clip, 60 s at most). Tracking takes about 2 s per video frame.")
+    self.video_own_chk = QtWidgets.QCheckBox("Keep this head's face")
+    self.video_own_chk.setToolTip(
+        "<b>Keep this head's face</b><br>Play the filmed performance on the "
+        "current head. Off = the rig gets the face of the person in the "
+        "video.")
+    video_btn = QtWidgets.QPushButton("From Video…")
+    video_btn.setToolTip(
+        "<b>Animation from video</b><br>Track a face in a video with "
+        "Google's GNM tracker, then bake a rig and key its face shapes, head "
+        "and eyes at the current frame. Adds a camera that matches the "
+        "video. Esc cancels.")
+    icons.decorate(video_btn, "photo_camera", 15)
+    video_btn.clicked.connect(self._from_video)
+    h.addWidget(QtWidgets.QLabel("Start"))
+    h.addWidget(self.video_start)
+    h.addWidget(QtWidgets.QLabel("Length"))
+    h.addWidget(self.video_len)
+    h.addWidget(self.video_own_chk)
+    h.addStretch(1)
+    h.addWidget(video_btn)
+    vid.content_layout().addLayout(h)
+    v.addWidget(vid)
 
     # --- Lip Sync -----------------------------------------------------------------
     lip = CollapsibleFrame("Lip Sync  (audio → mouth keys on a baked rig)",
@@ -1757,27 +1810,87 @@ class GnmPanel(QtWidgets.QWidget):
   def _bake_rig(self):
     if not self.head:
       return
-    semantic = self.bake_sem_chk.isChecked()
-    arkit = self.bake_arkit_chk.isChecked() and semantic
-    visemes = self.bake_visemes_chk.isChecked() and semantic
+    shapes = self.bake_shapes.currentData()
+    sem = self.head.topology.meta.get("semantic", {}).get("available")
+    visemes = self.bake_visemes_chk.isChecked() and bool(sem)
     num_modes = self.bake_modes_spin.value()
     groups = self.head.topology.meta.get("expression_groups", [])
-    if not semantic and num_modes == 0:
+    if shapes == "semantic" and not sem:
+      shapes = "none"
+    if shapes == "none" and not visemes and num_modes == 0:
       self.status.setText("Nothing to bake (no targets selected).")
       return
     from gnm_maya.scene import rig
     try:
-      n_targets = ((20 if semantic else 0) + (7 if visemes else 0)
+      n_targets = ({"semantic": 20, "arkit": 52, "openxr": 68}.get(shapes, 0)
+                   + (7 if visemes else 0)
                    + num_modes * max(1, len(groups)))
       self._busy_status("Baking rig (~%d targets + joints)…" % n_targets)
-      name = rig.bake_rig(self.head, num_modes=num_modes, semantic=semantic,
-                          arkit=arkit, visemes=visemes)
+      name = rig.bake_rig(self.head, num_modes=num_modes, shapes=shapes,
+                          visemes=visemes)
       self._last_rig = name
       self.status.setText("Baked rig: %s (%s)" % (name, ", ".join(
-          x for x, on in (("expressions", semantic), ("ARKit names", arkit),
-                          ("visemes", visemes)) if on) or "modes"))
+          x for x, on in ((self.bake_shapes.currentText(), shapes != "none"),
+                          ("visemes", visemes), ("basis modes", num_modes))
+          if on)))
     except Exception as e:
       self._show_error("Bake Rig failed", e)
+
+  def _track(self, title, **job):
+    """Run a photo / video fit with a cancellable progress window. Returns
+    the result, or None if the user cancelled or the fit failed (reported)."""
+    from gnm_maya.services import prediction
+    from gnm_maya.ui.progress import MayaProgress
+    self.setEnabled(False)  # the fit pumps events; keep the head untouched
+    try:
+      with MayaProgress(title, maximum=100, cancellable=True) as prog:
+        result = prediction.run(
+            progress=lambda frac, msg: prog.set(int(frac * 100), msg),
+            cancelled=prog.cancelled, **job)
+      result["openxr_names"] = self.head.topology.meta["openxr_names"]
+      return result
+    except prediction.Cancelled:
+      self.status.setText("%s cancelled." % title)
+    except Exception as e:
+      self._show_error("%s failed" % title, e)
+    finally:
+      self.setEnabled(True)
+    return None
+
+  def _from_video(self):
+    if not self.head:
+      return
+    from gnm_maya.services import prediction
+    if not prediction.ensure_with_dialog():
+      return
+    from gnm_maya.core import settings
+    path, _ = QtWidgets.QFileDialog.getOpenFileName(
+        self, "Choose a video of a face", settings.last_photo_dir(),
+        "Video (*.mp4 *.mov *.avi *.mkv *.webm *.m4v)")
+    if not path:
+      return
+    settings.set_last_photo_dir(path)
+    result = self._track("From Video", video=path,
+                         start=self.video_start.value(),
+                         seconds=self.video_len.value() or 60.0)
+    if not result:
+      return
+    from gnm_maya.scene import animate, rig
+    try:
+      self._busy_status("Baking the rig and keying the performance…")
+      own = self.video_own_chk.isChecked()
+      name = rig.bake_rig(self.head, shapes="openxr", visemes=False,
+                          identity=None if own else result["identity"])
+      self._last_rig = name
+      first, last, _cam = animate.apply_performance(name, result)
+      lost = sum(1 for ok in result["valid"] if not ok)
+      self.status.setText(
+          "Performance keyed on %s, frames %d–%d%s. Press play."
+          % (name, first, last,
+             " (%d video frames without a face were bridged)" % lost
+             if lost else ""))
+    except Exception as e:
+      self._show_error("From Video failed", e)
 
   def _busy_status(self, msg):
     self.status.setText(msg)
@@ -1825,27 +1938,30 @@ class GnmPanel(QtWidgets.QWidget):
   def _fit_photo(self):
     if not self.head:
       return
-    from gnm_maya.services import fitting_deps
-    if not fitting_deps.available():
-      if not fitting_deps.install_with_dialog():
-        return
-    from gnm_maya.core import settings
-    path, _ = QtWidgets.QFileDialog.getOpenFileName(
-        self, "Choose a face photo", settings.last_photo_dir(),
-        "Images (*.png *.jpg *.jpeg *.bmp *.webp)")
-    if not path:
+    from gnm_maya.services import prediction
+    if not prediction.ensure_with_dialog():
       return
-    settings.set_last_photo_dir(path)
+    from gnm_maya.core import settings
+    paths, _ = QtWidgets.QFileDialog.getOpenFileNames(
+        self, "Choose one or more photos of the same person",
+        settings.last_photo_dir(),
+        "Images (*.png *.jpg *.jpeg *.bmp *.webp)")
+    if not paths:
+      return
+    settings.set_last_photo_dir(paths[0])
+    result = self._track("From Photo", photos=paths)
+    if not result:
+      return
     try:
-      self._busy_status("Detecting landmarks + fitting identity…")
-      self.head.fit_photo(path)
+      self.head.apply_prediction(
+          result, expression=self.fit_expr_chk.isChecked())
       self._sync_sliders_from_head()
       mc.select(self.head.transform, replace=True)
-      self.status.setText("Fitted identity from photo (likeness, front-view "
-                          "modes only).")
+      self.status.setText("Head rebuilt from %s." % (
+          "the photo" if len(paths) == 1 else "%d photos" % len(paths)))
       self._push_history()
     except Exception as e:
-      self._show_error("Fit from Photo failed", e)
+      self._show_error("From Photo failed", e)
 
   def _clear_range(self, kind, start, end):
     """Zero a contiguous coefficient range (used by a group's Reset button)."""
