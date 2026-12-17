@@ -99,33 +99,18 @@ def main():
         print("ERR %s" % e, flush=True)
       continue
 
-    if cmd == "fit":
-      try:
-        import numpy as np
-        import _fitting
-        if req.get("image"):
-          vec = _fitting.fit_from_photo(req["image"], model,
-                                        lam=req.get("lam", 2.0))
-        else:
-          lms = np.asarray(req["landmarks"], np.float64).reshape(68, 2)
-          vec = _fitting.fit_identity(lms, model,
-                                      order=req.get("order", "ibug"),
-                                      lam=req.get("lam", 2.0))
-        print("COEFF " + json.dumps([float(x) for x in vec]), flush=True)
-      except Exception as e:
-        print("ERR %s" % e, flush=True)
-      continue
-
     if cmd == "bake":
       try:
-        sampler_obj = get_sampler() if req.get("semantic", True) else None
+        shapes = req.get("shapes")
+        need = shapes == "semantic" or req.get("visemes")
+        sampler_obj = get_sampler() if need else None
         meta = core.export_rig_data(
             model, args.session,
             identity=req.get("identity"),
             num_modes=req.get("num_modes", 0),
             sampler=sampler_obj,
             seed=req.get("seed", 0),
-            arkit=req.get("arkit", False),
+            shapes=shapes,
             visemes=req.get("visemes", False),
             sculpt=load_sculpt(req.get("sculpt")),
         )

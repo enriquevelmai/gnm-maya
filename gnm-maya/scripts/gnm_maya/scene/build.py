@@ -20,11 +20,11 @@ def _points(verts_flat):
   return om2.MPointArray([(xs[i], ys[i], zs[i]) for i in range(len(xs))])
 
 
-def build_mesh(topology, verts_flat, name="gnm_head"):
-  """Create the quad mesh, assign UVs + per-component materials, soft-shade.
+UDIM_SET = "udim"
 
-  Returns the transform name.
-  """
+
+def _create(topology, verts_flat):
+  """The bare quad mesh. Returns (MFnMesh, face-vertex counts)."""
   num_q = topology.num_quads
   points = _points(verts_flat)
 
@@ -41,10 +41,13 @@ def build_mesh(topology, verts_flat, name="gnm_head"):
 
   fn = om2.MFnMesh()
   fn.create(points, poly_counts, poly_connects)
+  return fn, poly_counts
 
-  # --- UVs: one UV per face-vertex (handles seams correctly) ---------------
-  uv = topology.quad_uvs  # flat [u,v, ...] in face-vertex order
-  num_fv = num_q * 4
+
+def _set_uvs(fn, poly_counts, uv, uv_set=None):
+  """One UV per face-vertex (handles seams correctly); ``uv`` is flat
+  [u,v, ...] in face-vertex order. ``uv_set`` None = the default set."""
+  num_fv = len(uv) // 2
   us = om2.MFloatArray(); us.setLength(num_fv)
   vs = om2.MFloatArray(); vs.setLength(num_fv)
   for i in range(num_fv):
@@ -54,13 +57,41 @@ def build_mesh(topology, verts_flat, name="gnm_head"):
   uv_ids = om2.MIntArray(); uv_ids.setLength(num_fv)
   for i in range(num_fv):
     uv_ids[i] = i
-  fn.setUVs(us, vs)
-  fn.assignUVs(uv_counts, uv_ids)
+  if uv_set is None:
+    fn.setUVs(us, vs)
+    fn.assignUVs(uv_counts, uv_ids)
+  else:
+    uv_set = fn.createUVSet(uv_set)
+    fn.setUVs(us, vs, uv_set)
+    fn.assignUVs(uv_counts, uv_ids, uv_set)
 
-  # Name the transform.
+
+def _named(fn, name):
   shape_path = fn.getPath(); shape_path.pop()
-  transform = om2.MFnDagNode(shape_path.node()).name()
-  transform = mc.rename(transform, name)
+  return mc.rename(om2.MFnDagNode(shape_path.node()).name(), name)
+
+
+def build_shape(topology, verts_flat, name):
+  """Geometry only (no UVs, no materials): a blendShape target in the making.
+  Returns the transform name."""
+  fn, _counts = _create(topology, verts_flat)
+  return _named(fn, name)
+
+
+def build_mesh(topology, verts_flat, name="gnm_head"):
+  """Create the quad mesh, assign UVs + per-component materials, soft-shade.
+
+  Two UV sets: the default one is GNM's classic layout, where every part
+  shares the 0-1 square (what the bundled textures and masks use); ``udim``
+  gives each part its own tile, for painting textures without overlaps.
+
+  Returns the transform name.
+  """
+  fn, poly_counts = _create(topology, verts_flat)
+  _set_uvs(fn, poly_counts, topology.quad_uvs)
+  if topology.quad_uvs_udim:
+    _set_uvs(fn, poly_counts, topology.quad_uvs_udim, UDIM_SET)
+  transform = _named(fn, name)
 
   _assign_materials(transform, topology)
 

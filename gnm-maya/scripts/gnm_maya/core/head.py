@@ -376,14 +376,16 @@ class GnmHead(object):
                 out.get("parsed", {}).get("source"))
     return out.get("parsed", {})
 
-  def fit_photo(self, image_path, lam=2.0):
-    """Fit this head's identity to a face photo (MediaPipe + least squares)."""
+  def apply_prediction(self, result, expression=True):
+    """Adopt a photo fit (services/prediction.run): the person's identity and,
+    with ``expression``, the face they are making. The pose is left alone: in
+    the photo it is relative to the camera, not to the scene."""
     self.clear_sculpt()  # whole-head op: masked sculpt layer no longer applies
-    vec = self.worker.fit_photo(image_path=image_path, lam=lam)
-    self.identity = [float(x) for x in vec]
+    self.identity = [float(x) for x in result["identity"]]
+    if expression:
+      self.expression = [float(x) for x in result["expression"][0]]
     self._update()
-    logger.info("Fitted identity from photo '%s' on '%s'", image_path,
-                self.transform)
+    logger.info("Applied a photo fit to '%s'", self.transform)
 
   def blend_expression(self, weights, seed=None):
     """Set expression from a weighted blend of expression classes."""

@@ -53,7 +53,8 @@ gnm-maya/                   <- the Maya module (docs included)
       ui/_icons/            <- Material-style SVG icons (UI/shelf/menu)
   external/
     server.py / generate.py <- run inside the downloaded runtime
-    gnm_repo/                <- google/GNM repo (downloaded on first run)
+    gnm_repo/                <- google/GNM code (downloaded on first run)
+    gnm_weights/             <- GNM v4 model files (downloaded on first run)
   runtime/                  <- module's own Python (set up on first run)
   build_module.py           <- dev: rebuilds runtime/ without the dialog
 ```
@@ -71,10 +72,12 @@ it — so afterwards you can **delete the downloaded zip and the extracted
 folder**. It then adds the **GNM** menu + shelf button and runs the
 **first-run setup**: the repo ships code + compact preview images only, so the
 Python runtime (Windows: ~70 MB portable download; Linux/macOS: a venv built
-from your `python3`) and the google/GNM model repo (~40 MB) are set up once
-inside the installed module, and the full-quality shape images are rendered
-locally (~5 min, one time). After that everything runs offline. (Photo fitting
-adds an optional ~290 MB MediaPipe/OpenCV download on first use.)
+from your `python3`), Google's GNM code (~50 MB, from GitHub) and the **GNM v4**
+model (~90 MB, from Hugging Face) are set up once inside the installed module,
+and the full-quality shape images are rendered locally (~5 min, one time).
+After that everything runs offline. (**From Photo / From Video** add an
+optional ~255 MB download on first use: Google's face tracker and the packages
+it needs.)
 
 **Manual alternative — copy into your modules folder:** copy both `GNM.mod` and
 the `gnm-maya/` folder into `~/Documents/maya/modules/` (Windows:
@@ -88,8 +91,8 @@ Per-platform notes:
 - Fallback only (offline or blocked download): a local Python 3.12+ is used to
   build a venv — python.org, Homebrew, or Maya's own `mayapy` if it is 3.12+.
   On Debian/Ubuntu that needs `python3-venv`.
-- Photo fitting (MediaPipe/OpenCV) was validated on Windows; on Linux/macOS
-  the same pip install is attempted and any failure is reported in a dialog —
+- From Photo / From Video were validated on Windows; on Linux/macOS the same
+  pip install is attempted and any failure is reported in a dialog —
   everything else works without it.
 
 > Dev rebuild of the runtime without the dialog: `python gnm-maya/build_module.py`
@@ -115,9 +118,10 @@ Per-platform notes:
     the shape thumbnails; double-click a slider to reset it, **Show all N**
     to expand past the first 12 modes).
   - **Pose** — neck / head / eye rotations and the global translation.
-  - **Animate** — *Bake Rig* (20 expressions, optional **ARKit-52 names**,
-    **Visemes**, N basis modes per region), *Lip Sync* (audio → mouth keys),
-    *Idle motion* (blinks + head sway) and *Export* (FBX, static copy).
+  - **Animate** — *Bake Rig* (face shapes: 20 expressions, **ARKit 52** or
+    **OpenXR 68**; **Visemes**; N basis modes per region), *From Video* (a
+    filmed face → keyed rig), *Lip Sync* (audio → mouth keys), *Idle motion*
+    (blinks + head sway) and *Export* (FBX, static copy).
 
   Around the tabs: **Symmetry (L/R)**, **Texture** (bundled edgeflow map or
   your own PNG), thumbnail size, **ⓘ** help; bottom row: the **◀ ▶ history
@@ -140,28 +144,41 @@ Per-platform notes:
   native `standardSurface` (Arnold renders it natively) precisely so that
   Maya's vertex-colour tools work on them; `aiStandardSurface` blocks them.
 - **Bake Rig** (Animate tab) — converts the current head into a
-  **self-sufficient rigged asset**: a blendShape with the 20 named expressions
-  and/or the **first N basis modes of each region** as keyframable sliders,
-  plus a neck → head → eyes joint chain skinned with GNM's own weights. The
-  **ARKit-52** option renames the targets to Live Link Face conventions
-  (eyeBlinkLeft, jawOpen, mouthSmileLeft/Right, …) — each one **region-masked**
-  (the full-face GNM shapes are cut down to their ARKit region, e.g.
-  browInnerUp no longer moves the mouth) and symmetric shapes **L/R-split**.
+  **self-sufficient rigged asset**: a blendShape with the chosen **face
+  shapes** and/or the **first N basis modes of each region** as keyframable
+  sliders, plus a neck → head → eyes joint chain skinned with GNM's own
+  weights. Face shapes are one of: the **20 named expressions**; **ARKit 52**,
+  the full Live Link Face set (eyeBlinkLeft, jawOpen, mouthSmileLeft/Right,
+  …), each built from GNM v4's own artist-made shapes for that facial action,
+  with the eyeLook shapes also turning the eyeball; or **OpenXR 68**, GNM v4's
+  native set (the one *From Video* keys).
   **Visemes** adds seven mouth-shape targets (viseme_B…H) for lip-sync. The
-  result needs no GNM runtime and exports to FBX. (Maya's plain LBS skips GNM's
-  pose correctives, so extreme neck/eye rotations deviate slightly.)
+  result needs no GNM runtime and exports to FBX.
+- **From Video…** (Animate tab) — pick a video of a face, a start and a length
+  in seconds: Google's GNM tracker follows the face (about 2 s per video frame
+  on CPU; Esc cancels), then a rig with the OpenXR 68 shapes is baked and its
+  face shapes, neck, head and eyes are keyed at the current frame, resampled
+  to the scene's frame rate. The rig gets the face of the person in the video,
+  or keeps the current head's with **Keep this head's face**. A camera
+  matching the video is added (`<rig>_camera`). The tongue is not tracked.
 - **Lip Sync** (Animate tab) — pick a dialogue **.wav/.ogg** (and optionally
   its text), select the baked rig, **Generate Keys**: the audio is analysed
   with **Rhubarb Lip Sync** (MIT; ~85 MB, downloaded into the module folder on
   first use), the rig's viseme targets are keyed cue by cue, and the clip is
   dropped onto the time slider. **Idle motion** adds random blinks and a gentle
   head sway over the playback range.
-- **From Photo…** (Create tab) — detects 68 facial landmarks with
-  **MediaPipe (fully local)** and least-squares fits the identity coefficients
-  (damped Gauss-Newton over shape + weak-perspective camera). Produces a
-  *likeness* from front-view information, not a scan match. The ~290 MB
-  MediaPipe/OpenCV stack is **not bundled**; the button offers a one-click
-  install into the module runtime on first use.
+- **From Photo…** (Create tab) — rebuilds the person in a photo with the
+  tracker Google released with **GNM v4**: 729 dense face landmarks, then
+  Google's optimizer fits identity, expression and camera to them (about half
+  a minute on CPU; Esc cancels). Select **several photos of the same person**
+  for a better likeness. **With expression** also copies the face they are
+  making. Everything runs on your computer; the first use offers a one-click
+  ~255 MB install into the module (JAX, LiteRT, OpenCV and the detector).
+  Google's 1.9 GB regressor is deliberately not used: starting the optimizer
+  from the average head lands on practically the same face (~1 mm apart).
+- **UV sets** — every head carries two: the classic layout (current; what the
+  bundled texture uses, all parts sharing the 0–1 square) and **`udim`**, new
+  in GNM v4, with one UDIM tile per part for painting without overlaps.
 - **GNM ▸ Presets…** — save/load/delete named heads (JSON + viewport
   thumbnail). The **Folder…** button picks where presets are stored
   (default `~/Documents/maya/gnm_presets`; remembered across sessions).
@@ -225,7 +242,8 @@ gnm_maya/
                   model subprocess), meshio (pure-python readers), config,
                   settings
   services/       infrastructure: bootstrap (first-run downloads), updater
-                  (GNM model), tool_updater (this tool), fitting_deps
+                  (GNM code), models (GNM v4 weights), prediction
+                  (photo/video fit), tool_updater (this tool)
 ```
 
 The heavy GNM model itself never runs in Maya: `core.worker` talks over
@@ -302,11 +320,14 @@ prints PASS/FAIL for each, and leaves the panel open for hand inspection.
 Two separate update checks (both also run quietly when the panel opens, and
 only speak up when something newer exists):
 
-- **GNM ▸ Check for GNM Model Updates** — the vendored `google/GNM` repo at
-  `external/gnm_repo`. Downloads and replaces that folder in place; the model
-  reloads on next use, and the **shape gallery is marked stale** so it
-  re-renders on the next panel open (an update can add/change shapes). You're
-  offered **Restart Maya** and **Run GUI Test** afterwards.
+- **GNM ▸ Check for GNM Model Updates** — Google's code at
+  `external/gnm_repo` (a fresh install gets the commit this version was tested
+  with; this offers whatever is newer). It downloads that exact commit,
+  checks that the model still loads with it, and **puts the previous copy
+  back if it does not**. The model files themselves are pinned by checksum in
+  `external/gnm_weights`, so heads, presets and the shape gallery never
+  change under you. You're offered **Restart Maya** and **Run GUI Test**
+  afterwards.
 - **GNM ▸ Check for gnm-maya Tool Updates** — this tool itself
   (`enriquevelmai/gnm-maya`). Downloads the repo and syncs the code/docs onto
   your install, never touching the downloaded runtime or model. Because the
@@ -366,7 +387,9 @@ integration is not affiliated with Google.
 ## Licensing
 
 GNM is Apache-2.0 — its license ships with the downloaded repo at
-`external/gnm_repo/LICENSE`, and the model asset is redistributed under it.
+`external/gnm_repo/LICENSE`; the model files (GNM v4 head, landmark detector,
+expression mapper) are downloaded from Google's Hugging Face repositories
+under the same license.
 The bundled CPython runtime (PSF) and its packages (numpy/etils/absl-py/…)
 retain their own licenses — see `NOTICE.md` and the in-app **GNM ▸ Licenses…**
 viewer.

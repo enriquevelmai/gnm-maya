@@ -34,15 +34,22 @@ def _standard_surface_available():
     return False
 
 
+def shading_node(kind, **kwargs):
+  """mc.shadingNode, or a plain createNode where that returns nothing
+  (Maya 2022 without a GUI does, for every node type)."""
+  node = mc.shadingNode(kind, **kwargs)
+  return node or mc.createNode(kind, name=kwargs["name"])
+
+
 def _make_shader(shader_name, color, glossy):
   if _standard_surface_available():
-    shader = mc.shadingNode("standardSurface", asShader=True, name=shader_name)
+    shader = shading_node("standardSurface", asShader=True, name=shader_name)
     mc.setAttr(shader + ".base", 1.0)
     mc.setAttr(shader + ".baseColor", *color, type="double3")
     mc.setAttr(shader + ".specular", 0.6 if glossy else 0.2)
     mc.setAttr(shader + ".specularRoughness", 0.15 if glossy else 0.55)
   else:
-    shader = mc.shadingNode("lambert", asShader=True, name=shader_name)
+    shader = shading_node("lambert", asShader=True, name=shader_name)
     mc.setAttr(shader + ".color", *color, type="double3")
   return shader
 
@@ -159,9 +166,9 @@ def _skin_shaders(transform):
 
 def _ensure_file_node(image_path):
   if not mc.objExists(_TEX_FILE):
-    f = mc.shadingNode("file", asTexture=True, isColorManaged=True,
+    f = shading_node("file", asTexture=True, isColorManaged=True,
                          name=_TEX_FILE)
-    p2d = mc.shadingNode("place2dTexture", asUtility=True, name=_TEX_P2D)
+    p2d = shading_node("place2dTexture", asUtility=True, name=_TEX_P2D)
     for src, dst in _P2D_LINKS:
       mc.connectAttr(p2d + "." + src, f + "." + dst, force=True)
   mc.setAttr(_TEX_FILE + ".fileTextureName", image_path, type="string")
@@ -171,7 +178,7 @@ def _ensure_file_node(image_path):
 def _ensure_tint_node(tint):
   """multiplyDivide that multiplies the texture by ``tint`` (so it's not B/W)."""
   if not mc.objExists(_TEX_TINT):
-    md = mc.shadingNode("multiplyDivide", asUtility=True, name=_TEX_TINT)
+    md = shading_node("multiplyDivide", asUtility=True, name=_TEX_TINT)
     mc.setAttr(md + ".operation", 1)  # multiply
     mc.connectAttr(_TEX_FILE + ".outColor", md + ".input1", force=True)
   mc.setAttr(_TEX_TINT + ".input2", *tint, type="double3")

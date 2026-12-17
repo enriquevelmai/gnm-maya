@@ -7,7 +7,7 @@ reference — all with IDENTICAL framing so differences are visually
 comparable. Also writes a self-contained index.html gallery and a
 manifest.json the Maya UI can use for slider tooltips.
 
-Run with the module runtime (needs numpy; h5py for semantic shapes):
+Run with the module runtime (needs numpy):
 
   # Windows:      runtime\python.exe
   # Linux/macOS:  runtime/bin/python3
@@ -281,7 +281,7 @@ def main():
   try:
     import _semantic
     sampler = _semantic.Sampler(_REPO_DIR)
-  except Exception as exc:  # h5py or decoder files missing
+  except Exception as exc:  # decoder files missing
     sampler = None
     _log("Semantic sampler unavailable, skipping: %s" % exc)
   if sampler is not None:
