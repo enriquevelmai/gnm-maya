@@ -17,6 +17,7 @@ _PRESETS_KEY = "gnmPresetsDir"
 _EXPORTS_KEY = "gnmExportsDir"
 _PHOTO_KEY = "gnmLastPhotoDir"
 _THUMB_KEY = "gnmThumbSize"
+_TONGUE_KEY = "gnmTrackTongue"
 
 
 def thumb_size():
@@ -72,6 +73,15 @@ def exports_dir():
 
 def set_exports_dir(path):
   _set(_EXPORTS_KEY, path)
+
+
+def track_tongue():
+  return bool(mc.optionVar(query=_TONGUE_KEY)) if mc.optionVar(
+      exists=_TONGUE_KEY) else False
+
+
+def set_track_tongue(on):
+  mc.optionVar(intValue=(_TONGUE_KEY, int(bool(on))))
 
 
 def last_photo_dir():

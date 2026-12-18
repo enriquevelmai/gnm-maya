@@ -177,6 +177,12 @@ def _observe(args, frames, scen, box, refine, glr, gnm_np):
       image_io, intrinsics, landmark_weights, landmarks, pipeline,
       pnp_initializer)
   from gnm.prediction.fitter.scenarios import collection_builder
+  start = ()
+  if getattr(args, "gmr", None):
+    from gnm.prediction.fitter.processors import gmr as gmr_processor
+    from gnm.prediction.predictors import gmr
+    start = (gmr_processor.GMRProcessor(
+        model=gmr.GMRModel.from_custom_dir(args.gmr), gnm_np=gnm_np),)
   build = collection_builder.CollectionBuilder.from_scenario(
       scen, gnm_np=gnm_np,
       image_processor=image_io.ImageProcessor.from_images(frames))
@@ -185,7 +191,7 @@ def _observe(args, frames, scen, box, refine, glr, gnm_np):
       landmarks.DenseLandmarksProcessor(model=glr, refinement_steps=refine),
       *build.processors[1:],
       landmark_weights.OutOfFrameWeightsProcessor(),
-      intrinsics.IntrinsicsFromImageSizeProcessor(),
+      intrinsics.IntrinsicsFromImageSizeProcessor(), *start,
       pnp_initializer.GNMPnPInitializer(gnm_np=gnm_np),
   )).process(collection.Collection(), parameters.FittingParameters())
 
@@ -302,6 +308,22 @@ def to_openxr(mapper, expression):
   return np.clip(np.asarray(out), 0.0, 1.0)
 
 
+def steady(openxr):
+  """Google's clean-up for a filmed sequence, frame by frame: smooth the
+  channels that jitter, open the jaw for a tongue that comes out (so it does
+  not cross the lips) and keep a wink from dragging the other eye."""
+  from gnm.shape.conversion.openxr.pca_to_openxr.postprocessing import (
+      animation_signal_postprocessor as post)
+  steps = (post.SelectiveSmoothingPostprocessor(), post.TonguePostprocessor(),
+           post.EyeWinkPostprocessor())
+  out = []
+  for frame in openxr:
+    for step in steps:
+      frame = step.postprocess(frame)
+    out.append(np.asarray(frame, np.float32))
+  return np.clip(np.asarray(out), 0.0, 1.0)
+
+
 def pack(args, gnm_np, obs, par, n, fps, size):
   g = par.gnm
   identity = _value(g.identity).reshape(-1, gnm_np.identity_dim)[0]
@@ -316,8 +338,10 @@ def pack(args, gnm_np, obs, par, n, fps, size):
                                             tr[mask])):
     raise UserError("The fit did not converge. Try a clearer picture.")
   _ext, cam = par.camera.get_opencv_matrices()
-  return dict(identity=identity.astype(np.float32),
-              openxr=to_openxr(args.mapper, np.where(mask[:, None], ex, 0.0)),
+  openxr = to_openxr(args.mapper, np.where(mask[:, None], ex, 0.0))
+  if args.video:
+    openxr = steady(openxr)
+  return dict(identity=identity.astype(np.float32), openxr=openxr,
               focal=np.float32(np.asarray(cam).reshape(-1, 3, 3)[0, 0, 0]),
               image_size=np.asarray(size, np.int32),
               expression=ex.astype(np.float32), rotations=ro.astype(np.float32),
@@ -331,6 +355,7 @@ def main(argv=None):
   ap.add_argument("--gnm", required=True)
   ap.add_argument("--glr", required=True)
   ap.add_argument("--mapper", required=True)
+  ap.add_argument("--gmr")
   ap.add_argument("--out", required=True)
   ap.add_argument("--photos", nargs="+")
   ap.add_argument("--video")
