@@ -192,6 +192,13 @@ class GnmPanel(QtWidgets.QWidget):
     self.fit_expr_chk.setToolTip(
         "<b>With expression</b><br>Also copy the face the person is making "
         "in the (first) photo. Off = their neutral face.")
+    self.fit_tongue_chk = QtWidgets.QCheckBox("Track tongue")
+    self.fit_tongue_chk.setToolTip(
+        "<b>Track the tongue</b><br>Also follow the tongue when it shows. Needs "
+        "Google's large face model: a one-time 1.9 GB download, asked for the "
+        "first time.")
+    self.fit_tongue_chk.setChecked(_settings.track_tongue())
+    self.fit_tongue_chk.toggled.connect(self._set_track_tongue)
     self.bake_btn = QtWidgets.QPushButton("Bake Rig")
     self.bake_btn.setToolTip(
         "<b>Bake rig</b><br>Convert this head into a self-sufficient rigged "
@@ -494,8 +501,10 @@ class GnmPanel(QtWidgets.QWidget):
       msg.setWordWrap(True)
       v.addWidget(msg)
       row = QtWidgets.QHBoxLayout()
-      row.addStretch(1)
+      row.addWidget(QtWidgets.QLabel("Photo"))
       row.addWidget(self.fit_expr_chk)
+      row.addWidget(self.fit_tongue_chk)
+      row.addStretch(1)
       row.addWidget(self.fit_btn)
       v.addLayout(row)
       areas = CollapsibleFrame("Areas", expanded=True)
@@ -568,7 +577,12 @@ class GnmPanel(QtWidgets.QWidget):
     self.desc_edit.returnPressed.connect(self._apply_description)
     g.addWidget(self.desc_edit, 2, 0, 1, 6)
     g.addWidget(desc_btn, 2, 6, 1, 2)
-    g.addWidget(self.fit_expr_chk, 3, 4, 1, 2)
+    photo_row = QtWidgets.QHBoxLayout()
+    photo_row.addWidget(self.fit_expr_chk)
+    photo_row.addWidget(self.fit_tongue_chk)
+    photo_row.addStretch(1)
+    g.addWidget(QtWidgets.QLabel("Photo"), 3, 0)
+    g.addLayout(photo_row, 3, 1, 1, 5)
     g.addWidget(self.fit_btn, 3, 6, 1, 2)
     g.setColumnStretch(1, 1)
     g.setColumnStretch(3, 1)
@@ -1395,6 +1409,10 @@ class GnmPanel(QtWidgets.QWidget):
         "<b>Keep this head's face</b><br>Play the filmed performance on the "
         "current head. Off = the rig gets the face of the person in the "
         "video.")
+    self.video_tongue_chk = QtWidgets.QCheckBox("Track tongue")
+    self.video_tongue_chk.setToolTip(self.fit_tongue_chk.toolTip())
+    self.video_tongue_chk.setChecked(self.fit_tongue_chk.isChecked())
+    self.video_tongue_chk.toggled.connect(self._set_track_tongue)
     video_btn = QtWidgets.QPushButton("From Video…")
     video_btn.setToolTip(
         "<b>Animation from video</b><br>Track a face in a video with "
@@ -1408,6 +1426,7 @@ class GnmPanel(QtWidgets.QWidget):
     h.addWidget(QtWidgets.QLabel("Length"))
     h.addWidget(self.video_len)
     h.addWidget(self.video_own_chk)
+    h.addWidget(self.video_tongue_chk)
     h.addStretch(1)
     h.addWidget(video_btn)
     vid.content_layout().addLayout(h)
@@ -1836,11 +1855,23 @@ class GnmPanel(QtWidgets.QWidget):
     except Exception as e:
       self._show_error("Bake Rig failed", e)
 
+  def _set_track_tongue(self, on):
+    """One preference, shown next to both From Photo and From Video."""
+    from gnm_maya.core import settings
+    settings.set_track_tongue(on)
+    for chk in (self.fit_tongue_chk, getattr(self, "video_tongue_chk", None)):
+      if chk is not None and chk.isChecked() != on:
+        chk.blockSignals(True)
+        chk.setChecked(on)
+        chk.blockSignals(False)
+
   def _track(self, title, **job):
     """Run a photo / video fit with a cancellable progress window. Returns
     the result, or None if the user cancelled or the fit failed (reported)."""
     from gnm_maya.services import prediction
     from gnm_maya.ui.progress import MayaProgress
+    job["tongue"] = (self.fit_tongue_chk.isChecked()
+                     and prediction.ensure_tongue_with_dialog())
     self.setEnabled(False)  # the fit pumps events; keep the head untouched
     try:
       with MayaProgress(title, maximum=100, cancellable=True) as prog:
@@ -1883,6 +1914,7 @@ class GnmPanel(QtWidgets.QWidget):
                           identity=None if own else result["identity"])
       self._last_rig = name
       first, last, _cam = animate.apply_performance(name, result)
+      mc.select(name, replace=True)  # the rig, not the sculpting head
       lost = sum(1 for ok in result["valid"] if not ok)
       self.status.setText(
           "Performance keyed on %s, frames %d–%d%s. Press play."

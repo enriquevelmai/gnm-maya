@@ -19,6 +19,8 @@ SHA-256:
   (only with **From Photo / From Video**)
 - https://huggingface.co/google/gnm-expression-mapper-v4 — expression →
   OpenXR blendshape weights (only with **From Photo / From Video**)
+- https://huggingface.co/google/gmr-v4 — the mesh regressor (only with
+  **Track tongue**)
 
 - Source: https://github.com/google/GNM
 - Copyright 2026 Google LLC

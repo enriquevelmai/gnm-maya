@@ -160,7 +160,14 @@ Per-platform notes:
   face shapes, neck, head and eyes are keyed at the current frame, resampled
   to the scene's frame rate. The rig gets the face of the person in the video,
   or keeps the current head's with **Keep this head's face**. A camera
-  matching the video is added (`<rig>_camera`). The tongue is not tracked.
+  matching the video is added (`<rig>_camera`). The weights are cleaned up
+  with Google's own postprocessors (smoothing, winks, jaw opening for the
+  tongue). **Track tongue** also follows the tongue: the fit then
+  starts from the guess of Google's mesh regressor (GMR) instead of from a
+  neutral face, which is what Google's own examples do and what finds a
+  tongue that is sticking out. It is off by default because that model is a
+  one-time 1.9 GB download (asked for the first time); it adds a few seconds
+  per fit.
 - **Lip Sync** (Animate tab) — pick a dialogue **.wav/.ogg** (and optionally
   its text), select the baked rig, **Generate Keys**: the audio is analysed
   with **Rhubarb Lip Sync** (MIT; ~85 MB, downloaded into the module folder on
@@ -174,8 +181,12 @@ Per-platform notes:
   for a better likeness. **With expression** also copies the face they are
   making. Everything runs on your computer; the first use offers a one-click
   ~255 MB install into the module (JAX, LiteRT, OpenCV and the detector).
-  Google's 1.9 GB regressor is deliberately not used: starting the optimizer
-  from the average head lands on practically the same face (~1 mm apart).
+  **Track tongue** also follows the tongue: the fit then
+  starts from the guess of Google's mesh regressor (GMR) instead of from a
+  neutral face, which is what Google's own examples do and what finds a
+  tongue that is sticking out. It is off by default because that model is a
+  one-time 1.9 GB download (asked for the first time); it adds a few seconds
+  per fit.
 - **UV sets** — every head carries two: the classic layout (current; what the
   bundled texture uses, all parts sharing the 0–1 square) and **`udim`**, new
   in GNM v4, with one UDIM tile per part for painting without overlaps.

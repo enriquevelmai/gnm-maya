@@ -71,6 +71,9 @@ def bake_rig(head, num_modes=0, semantic=True, name=None, arkit=False,
   # --- base mesh at the baked identity (expression/pose neutral) ------------
   neutral = _read_verts(sess, "rig_neutral.bin")
   transform = _build.build_mesh(topo, neutral, name=name)
+  # Maya numbers a second rig of the same head (head_rig1); its joints and
+  # deformers must carry that name too, or they are not found afterwards.
+  name = transform.split("|")[-1]
 
   # --- blendShape with one target per expression -----------------------------
   from gnm_maya.ui.progress import MayaProgress

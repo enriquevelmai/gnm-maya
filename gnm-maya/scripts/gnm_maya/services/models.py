@@ -32,6 +32,9 @@ _MAP = ("gnm-expression-mapper-v4/resolve/"
         "90363294a9c1d3cefc2e983c6ab9e75ae34d178f/"
         "v4_0/tflite/gnm_head_pca_to_openxr/")
 
+_GMR = ("gmr-v4/resolve/d035e2875e132e7b82924862c5e05974b041364c/"
+        "v4_0/tflite/gmr_head/")
+
 # group -> [(local path, Hugging Face path, bytes, sha256)]
 FILES = {
     # The head itself, and the same head with 68 named face blendshapes.
@@ -50,6 +53,16 @@ FILES = {
          "3bc19356b095dd4973e9781c771eb0838787f7dc5c3e1544b56c7670d01cb174"),
         ("openxr_mapper/model.tflite", _MAP + "model.tflite", 2707332,
          "3ad858ea7c74dc6f01af3a76f442717d99de555d19616254a2271d0b5df97ea1"),
+    ],
+    # Optional: Google's mesh regressor. It guesses the whole face, tongue
+    # included, from the picture; the fit then starts from that guess instead
+    # of from a neutral face. Without it the optimizer never finds a tongue
+    # that is sticking out (measured on Google's sample clips).
+    "tongue": [
+        ("gmr/metadata.json", _GMR + "metadata.json", 1615,
+         "2f5a27643cbf29a6d534668f2228aa8b86e2d701e61c9c78d19225025dad15e8"),
+        ("gmr/model.tflite", _GMR + "model.tflite", 1872660656,
+         "6ad55f8ce0404940b7ac1da758ec7a663f7b433de20f6d3146c41506ddf7e877"),
     ],
 }
 
@@ -130,7 +143,8 @@ def ensure(group, status=lambda msg: None, tick=lambda msg: None):
     return False
   total = megabytes(group)
   label = {"head": "GNM v4 model",
-           "prediction": "face tracking models"}[group]
+           "prediction": "face tracking models",
+           "tongue": "tongue tracking model"}[group]
   status("Downloading the %s (%d MB)…" % (label, total))
   done = 0
   for name, rel, size, sha in FILES[group]:
