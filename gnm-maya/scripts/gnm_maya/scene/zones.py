@@ -1,6 +1,6 @@
 """User-painted zone maps + viewport mask preview (Maya side).
 
-A zone map is a per-vertex weight in [0, 1] over the GNM head (V = 17821).
+A zone map is a per-vertex weight in [0, 1] over the GNM mesh (head or body).
 Artists paint it in Maya as a **vertex colour set** (``gnmZone_<name>``) with
 the standard Paint Vertex Color tool — white = 1, black = 0 — and this module
 bakes that colour set to a float32 file the solver reads
@@ -30,13 +30,32 @@ PREVIEW_SET = "gnmMaskPreview"
 
 # --- files -------------------------------------------------------------------
 
+# A map is one weight per vertex, so it belongs to one model. Heads keep
+# theirs where they always were; bodies in a ``body`` folder next to them.
+_MODEL = {"kind": "head"}
+
+
+def use(kind):
+  """Work with the painted maps of that model ("head" / "body")."""
+  _MODEL["kind"] = kind
+
+
+def _maps_dir():
+  d = settings.zones_dir()
+  if _MODEL["kind"] != "head":
+    d = os.path.join(d, _MODEL["kind"])
+    if not os.path.isdir(d):
+      os.makedirs(d)
+  return d
+
+
 def map_path(name):
-  return os.path.join(settings.zones_dir(), "%s.f32" % name)
+  return os.path.join(_maps_dir(), "%s.f32" % name)
 
 
 def list_maps():
-  """Names of all saved painted maps (sorted)."""
-  d = settings.zones_dir()
+  """Names of the saved painted maps of the model in use (sorted)."""
+  d = _maps_dir()
   try:
     return sorted(f[:-4] for f in os.listdir(d) if f.endswith(".f32"))
   except OSError:
@@ -197,6 +216,7 @@ def _arm_brush(white=True):
 def start_paint(head, name, white=True):
   """Put the map's colour set on the head (from file if it exists, else black)
   and open Maya's Paint Vertex Color tool with a white Replace brush."""
+  use(head.kind)
   cset = PREFIX + name
   n = _fn(head.transform).numVertices
   weights = load_map(name) if os.path.isfile(map_path(name)) else [0.0] * n
@@ -222,6 +242,7 @@ def start_paint(head, name, white=True):
 
 def save_paint(head, name):
   """Bake the map's colour set on this head to its file. Returns the path."""
+  use(head.kind)
   weights = read_colorset(head.transform, PREFIX + name)
   path = save_map(name, weights)
   logger.info("Saved zone map '%s' (%d verts, %.0f%% painted)", name,
@@ -233,6 +254,7 @@ def save_paint(head, name):
 def sync_from_mesh(head, names):
   """Save every listed map whose colour set exists on this head (so the
   latest brush strokes are what the solver uses)."""
+  use(head.kind)
   saved = []
   for name in names:
     if has_colorset(head.transform, PREFIX + name):
@@ -322,6 +344,7 @@ def selection_weights(transform):
 def apply_selection(head, name, mode="add"):
   """Fold the current selection into map ``name``: add (max), remove
   (multiply by 1-sel) or replace. Returns the count of painted vertices."""
+  use(head.kind)
   n = _fn(head.transform).numVertices
   cur = load_map(name) if os.path.isfile(map_path(name)) else [0.0] * n
   sel = selection_weights(head.transform)
@@ -349,6 +372,7 @@ _preview_state = {"textured": None}
 def preview_mask(head, zones, maps=None, size=1024):
   """Show the zones/maps mask on the head as a UV texture on the temporary
   lambert (white = fully affected)."""
+  use(head.kind)
   from gnm_maya.scene import material
   out = os.path.join(settings.zones_dir(), "_preview_mask.png")
   head.worker.mask_texture(out, zones, maps=maps, size=size)

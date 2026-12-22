@@ -125,6 +125,63 @@ def gnm_repo_available():
   return os.path.isdir(os.path.join(GNM_REPO_DIR, "gnm", "prediction"))
 
 
+def body_code_available():
+  """True if the google/GNM checkout is new enough for GNM Body (it came
+  after v4's head: older v4 checkouts cannot skin its twist joints)."""
+  return os.path.isfile(os.path.join(GNM_REPO_DIR, "gnm", "shape",
+                                     "gnm_deformation_rig.py"))
+
+
+def body_available():
+  from gnm_maya.services import models
+  return body_code_available() and models.available("body")
+
+
+def ensure_body(status=lambda msg: None, tick=lambda msg: None):
+  """Get what GNM Body needs on top of the head: its model file and, on an
+  install made before it existed, the newer google/GNM code."""
+  from gnm_maya.services import models, updater
+  from gnm_maya.core import worker
+  if not body_code_available():
+    status("Updating google/GNM (~50 MB)…")
+    worker.shutdown_worker()  # the head worker runs the old code
+    updater.download_and_install(commit=updater.TESTED)
+  models.ensure("body", status, tick)
+
+
+def ensure_body_with_dialog():
+  """Offer the one-time download. True when a body can be created."""
+  if body_available():
+    return True
+  from maya import cmds as mc
+  from gnm_maya.services import models
+  mb = models.megabytes("body") + (0 if body_code_available() else 50)
+  title = "GNM Body"
+  ans = mc.confirmDialog(
+      title=title, icon="question",
+      message="GNM Body (preview) is Google's full body: body, head and "
+              "hands in one mesh.\nIt needs a one-time download (~%d MB), "
+              "kept inside the module folder. Download now?" % mb,
+      button=["Download", "Cancel"], defaultButton="Download",
+      cancelButton="Cancel", dismissString="Cancel")
+  if ans != "Download":
+    return False
+  from gnm_maya.ui.progress import MayaProgress
+  steps = {"n": 0}
+  try:
+    with MayaProgress(title, maximum=3) as prog:
+      def status(m):
+        steps["n"] += 1
+        prog.set(steps["n"], m)
+      ensure_body(status, lambda m: prog.set(steps["n"], m))
+    return True
+  except Exception as e:
+    logger.exception("GNM Body download failed")
+    mc.confirmDialog(title=title, icon="critical",
+                     message="Download failed:\n%s" % e, button=["OK"])
+    return False
+
+
 def weights_available():
   from gnm_maya.services import models
   return models.available("head")

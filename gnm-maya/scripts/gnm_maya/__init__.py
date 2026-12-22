@@ -7,20 +7,23 @@ mayapy.
 
 Public entry points:
     generate_head(...)    -> builds a random head, returns a GnmHead controller
+    generate_body(...)    -> the same for a GNM Body (body + head + hands)
     generate_template()   -> builds the neutral template head
-    show_ui()             -> opens the tabbed slider panel
+    show_ui()             -> opens the tabbed slider panel on the selection;
+                             show_ui(new="body") starts a fresh body
     show_licenses()       -> opens the bundled-licenses viewer
 """
 
 import logging as _logging
 
-from gnm_maya.core.head import generate_head, generate_template
+from gnm_maya.core.head import (generate_body, generate_head,
+                                generate_template)
 
-__all__ = ["generate_head", "generate_template", "show_ui", "show_licenses",
+__all__ = ["generate_body", "generate_head", "generate_template", "show_ui", "show_licenses",
            "add_shelf_button", "check_updates", "check_tool_updates",
            "run_gui_test", "reload_package", "logger"]
 
-__version__ = "1.6.1"
+__version__ = "2.0.0"
 
 
 def _configure_logger():
@@ -67,8 +70,9 @@ def reload_package():
     pass
 
 
-def show_ui():
-  """Lazy import so importing the package never requires Qt.
+def show_ui(new=None):
+  """Open the panel on the selected GNM mesh; ``new`` = "head" / "body"
+  starts a fresh one. Lazy import so importing the package never requires Qt.
 
   Self-heals after an update: if the code on disk is newer than what this
   session imported, the package is reloaded first (no restart needed)."""
@@ -77,9 +81,9 @@ def show_ui():
                 _disk_version(), __version__)
     reload_package()
     import gnm_maya as fresh
-    return fresh.show_ui()
+    return fresh.show_ui(new=new)
   from gnm_maya.ui import panel as ui
-  return ui.show()
+  return ui.show(new=new)
 
 
 def show_licenses():

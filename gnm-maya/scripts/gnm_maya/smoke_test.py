@@ -25,6 +25,125 @@ def _sum_points(name):
   return sum(p.x + p.y + p.z for p in pts)
 
 
+def _world_points(name):
+  import maya.api.OpenMaya as om2
+  sel = om2.MSelectionList(); sel.add(name)
+  return om2.MFnMesh(sel.getDagPath(0)).getPoints(om2.MSpace.kWorld)
+
+
+def _check_body(mc):
+  """GNM Body: mesh, identity, the head's face tools, the twist-joint rig.
+  Skipped where the body model is not installed (it is an optional download).
+  """
+  from gnm_maya.services import bootstrap
+  if not bootstrap.body_available():
+    print("[skip] GNM Body model not installed: body checks not run")
+    return
+  import random
+  from gnm_maya.core.head import GnmHead, kind_of
+  from gnm_maya.scene import animate, rig
+
+  body = GnmHead(name="gnm_smoke_body", kind="body")
+  name = body.transform
+  meta = body.topology.meta
+  assert mc.polyEvaluate(name, vertex=True) == meta["num_vertices"] == 37105
+  assert mc.polyEvaluate(name, face=True) == 37000, "body faces"
+  assert "udim" in (mc.polyUVSet(name, query=True, allUVSets=True) or [])
+  assert kind_of(name) == "body" and GnmHead.adopt(name).kind == "body"
+  joints = meta["joint_names"]
+  assert len(joints) == 64 and "hips" in joints, "body joints"
+  print("[ok] body mesh: %d verts, %d joints, state round trip"
+        % (meta["num_vertices"], len(joints)))
+
+  # Identity: bone lengths are drawn together and stay human.
+  body.randomize_identity(scale=1.0, seed=3)
+  bones = body.skeleton["indices"]
+  assert max(abs(body.identity[i]) for i in bones) < 1.0, "bone lengths"
+  box = mc.exactWorldBoundingBox(name)
+  assert 1.3 < box[4] - box[1] < 2.1, "body height %.2f m" % (box[4] - box[1])
+  # A sampled face changes the face coefficients and nothing else.
+  before = list(body.identity)
+  if meta.get("semantic", {}).get("available"):
+    body.semantic_identity(0, 0, seed=1)
+    lo, hi = [(a, b) for label, a, b in meta["identity_groups"]
+              if label == "face"][0]
+    changed = [i for i, (a, b) in enumerate(zip(before, body.identity))
+               if abs(a - b) > 1e-6]
+    assert changed and all(i >= lo for i in changed) and \
+        not set(changed) & set(bones), "a sampled face must leave the body"
+    assert body.sculpt, "the face keeps a residual layer"
+  print("[ok] body identity: skeleton sampling, face from GNM Head's sampler")
+
+  # Symmetry mirrors a limb across the body (bone frames differ per side).
+  body.reset_all()
+  arm = joints.index("left_arm")
+  for axis, value in enumerate((0.3, -0.4, 0.5)):
+    body.set_rotation(arm, axis, value, symmetry=True, update=False)
+  body.refresh()
+  box = mc.exactWorldBoundingBox(name)
+  assert abs(box[0] + box[3]) < 0.004, "mirrored arms: %s" % (box,)
+  print("[ok] body pose: symmetry mirrors the arms")
+
+  # Rig: 88 skinning joints (64 + limb twists), and Maya's skinning gives
+  # the mesh GNM computes, twists included.
+  rng = random.Random(5)
+  body.rotations = [[rng.gauss(0.0, 0.5) for _ in range(3)] for _ in joints]
+  body.rotations[joints.index("left_hand")] = [0.0, 0.0, 1.3]
+  body.rotations[joints.index("right_arm")] = [0.2, 0.1, -1.1]
+  body.refresh()
+  rig_name = rig.bake_rig(body, shapes="openxr", name="gnm_smoke_body_rig")
+  skin = [n for n in mc.listHistory(rig_name)
+          if mc.nodeType(n) == "skinCluster"][0]
+  assert len(mc.skinCluster(skin, query=True, influence=True)) == 88, \
+      "skinning joints"
+  rig.set_pose(rig_name, joints, body.rotations)
+  worst = max((p - q).length() for p, q in zip(_world_points(name),
+                                               _world_points(rig_name)))
+  assert worst < 5e-5, "rig differs from GNM by %.3f mm" % (worst * 1000)
+  print("[ok] body rig: 88 joints, matches GNM's skinning (%.4f mm)"
+        % (worst * 1000))
+
+  # A tracked performance keys the face, neck, head and eyes; the body
+  # stays where it stands and gets no camera.
+  xr = meta["openxr_names"]
+  n = 6
+  perf = {
+      "openxr_names": xr, "fps": 24.0, "focal": 1200.0,
+      "image_size": [960, 540], "valid": [True] * n,
+      "openxr": [[i / float(n - 1) if c == xr.index("jaw_drop") else 0.0
+                  for c in range(68)] for i in range(n)],
+      "rotations": [[[0.0, 0.05 * i, 0.0]] * 4 for i in range(n)],
+      "translation": [[0.01 * i, 0.0, -0.5] for i in range(n)],
+  }
+  mc.currentUnit(time="film")
+  first, last, cam = animate.apply_performance(rig_name, perf, start_frame=1)
+  assert cam is None, "a body rig gets no matching camera"
+  assert mc.keyframe(rig_name + "_neck", attribute="rotateX", query=True)
+  assert not mc.keyframe(rig_name + "_hips", query=True), "hips keyed"
+  mc.currentTime(last)
+  blend = animate.blendshape_of(rig_name)
+  assert abs(mc.getAttr(blend + ".jaw_drop") - 1.0) < 1e-4, "jaw_drop key"
+  print("[ok] body rig: video performance keyed on face and neck")
+
+  try:
+    try:
+      from PySide6 import QtWidgets
+    except ImportError:
+      from PySide2 import QtWidgets
+    if isinstance(QtWidgets.QApplication.instance(), QtWidgets.QApplication):
+      from gnm_maya.ui import panel as ui
+      p = ui.GnmPanel(parent=None, adopt_transform=name)
+      assert p.tabs.count() == 5 and p.pose_part.count() == 7, "body panel"
+      p._randomize_kind("identity")
+      p._reset_all()
+      p.close(); p.deleteLater()
+      print("[ok] GnmPanel builds on a body (5 tabs, pose by part)")
+  except ImportError:
+    pass
+  mc.delete(name, rig_name)
+  mc.delete(mc.ls(rig_name + "_*", type="joint") or [])
+
+
 def run_headless():
   """Entry point for CI: create the GUI QApplication BEFORE Maya standalone
   initializes (the other order aborts), then run the full test."""
@@ -290,6 +409,8 @@ def run():
       print("[ok] GnmPanel builds headlessly (5 tabs, area actions wired)")
     except ImportError:
       print("[skip] Qt not available: panel construction not exercised")
+
+    _check_body(mc)
 
     worker.shutdown_worker()
     print("SMOKE TEST PASSED")

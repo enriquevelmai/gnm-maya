@@ -30,8 +30,8 @@ REPO = "google/GNM"
 BRANCH = "main"
 # What a fresh install gets: the commit this version of the tool was tested
 # with. "Check for GNM Model Updates" offers whatever is newer on BRANCH.
-TESTED = {"sha": "8c50a6bcbe1d6288685bf84a17790849b83a9c16",
-          "date": "2026-12-17T13:36:18-08:00"}
+TESTED = {"sha": "69a73d4e70c0daacdb2af9e71cc8e52260868781",
+          "date": "2026-12-21T22:17:48Z"}
 # Bundled example photos/videos: big, unused here.
 _SKIP = ("/gnm/prediction/fitter/sample_data/",)
 _UA = {"User-Agent": "gnm-maya-updater"}

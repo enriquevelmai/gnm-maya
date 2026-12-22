@@ -1,7 +1,8 @@
 """Manage the long-lived GNM server subprocess and talk to it.
 
-One resident worker (singleton) keeps the 51 MB model loaded so slider drags
-resolve in ~15 ms. Communication is one JSON line per request over stdin/stdout.
+One resident worker per model (GNM Head, GNM Body) keeps it loaded so slider
+drags resolve in ~15 ms. Communication is one JSON line per request over
+stdin/stdout.
 """
 
 from __future__ import annotations
@@ -15,13 +16,16 @@ import threading
 from gnm_maya.core import config
 from gnm_maya.core import meshio
 
-_WORKER = None
+_WORKERS = {}  # model kind -> GnmWorker
 _LOCK = threading.Lock()
+
+KINDS = ("head", "body")
 
 
 class GnmWorker(object):
 
-  def __init__(self):
+  def __init__(self, kind="head"):
+    self.kind = kind
     config.check_install()
     from gnm_maya.services import bootstrap
     if bootstrap.runtime_outdated():
@@ -32,6 +36,10 @@ class GnmWorker(object):
           "(shelf icon) to rebuild it automatically."
           % ("%d.%d" % ver if ver else "unknown version",
              bootstrap.MIN_PY[0], bootstrap.MIN_PY[1]))
+    if kind == "body" and not bootstrap.body_available():
+      raise RuntimeError(
+          "The GNM Body model is not installed yet.\nOpen the GNM panel and "
+          "press Body in the Create tab to download it.")
     self.session_dir = tempfile.mkdtemp(prefix="gnm_session_")
     self._verts_path = os.path.join(self.session_dir, "vertices.bin")
     self._seq = 0
@@ -39,7 +47,8 @@ class GnmWorker(object):
     server = os.path.join(config.EXTERNAL_DIR, "server.py")
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     self.proc = subprocess.Popen(
-        [config.venv_python(), server, "--session", self.session_dir],
+        [config.venv_python(), server, "--session", self.session_dir,
+         "--model", kind],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -224,6 +233,21 @@ class GnmWorker(object):
       req["prior"] = [float(x) for x in prior]
     return self._sample(req)
 
+  def face_from_head(self, identity, sculpt_out):
+    """GNM Body only: the face coefficients (and a sculpt residual, written to
+    ``sculpt_out``) that give this body the face of a GNM Head identity.
+    Returns {"indices", "values", "sculpt", "mean_mm", "max_mm"}."""
+    if not self.alive():
+      raise RuntimeError("GNM server has exited.")
+    self.proc.stdin.write(json.dumps({
+        "cmd": "face_from_head", "identity": [float(x) for x in identity],
+        "sculpt_out": str(sculpt_out)}) + "\n")
+    self.proc.stdin.flush()
+    resp = self.proc.stdout.readline().strip()
+    if not resp.startswith("FACE "):
+      raise RuntimeError("Could not move the face onto the body: %s" % resp)
+    return json.loads(resp[len("FACE "):])
+
   def bake(self, identity=None, num_modes=0, shapes="semantic", seed=0,
            visemes=False, sculpt=None):
     """Export rig data (targets/weights/joints) into the session dir.
@@ -270,18 +294,18 @@ class GnmWorker(object):
         pass
 
 
-def get_worker():
-  """Return the shared worker, (re)starting it if needed."""
-  global _WORKER
+def get_worker(kind="head"):
+  """Return the shared worker of that model, (re)starting it if needed."""
   with _LOCK:
-    if _WORKER is None or not _WORKER.alive():
-      _WORKER = GnmWorker()
-    return _WORKER
+    w = _WORKERS.get(kind)
+    if w is None or not w.alive():
+      w = _WORKERS[kind] = GnmWorker(kind)
+    return w
 
 
 def shutdown_worker():
-  global _WORKER
+  """Stop every worker (before the runtime or the model files change)."""
   with _LOCK:
-    if _WORKER is not None:
-      _WORKER.shutdown()
-      _WORKER = None
+    for w in _WORKERS.values():
+      w.shutdown()
+    _WORKERS.clear()

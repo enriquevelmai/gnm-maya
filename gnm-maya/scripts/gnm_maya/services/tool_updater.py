@@ -399,8 +399,8 @@ def show_update_dialog(parent=None):
       title="gnm-maya Update available",
       message=("A newer gnm-maya tool is available on the '%s' channel.\n\n"
                "Installed: %s (%s)\nLatest:    %s (%s)\n\n"
-               "Download and install now? A Maya restart is required "
-               "afterwards for the new code to take effect."
+               "Download and install now? The panel reopens with the new "
+               "code; restarting Maya is optional."
                % (channel,
                   short(info["installed_sha"]), info["installed_date"] or "?",
                   short(info["latest_sha"]), info["latest_date"])),

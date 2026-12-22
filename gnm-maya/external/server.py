@@ -34,10 +34,11 @@ def _log(*a):
 def main():
   p = argparse.ArgumentParser()
   p.add_argument("--session", required=True, help="Dir for topology + meshes.")
+  p.add_argument("--model", default="head", choices=sorted(core.MODEL_FILES))
   args = p.parse_args()
 
-  _log("Loading GNM V3 HEAD...")
-  model = core.load_model()
+  _log("Loading GNM %s..." % args.model)
+  model = core.load_model(args.model)
   core.export_topology(model, args.session)
 
   sampler = {"obj": None}  # lazy: only built on first semantic request
@@ -95,6 +96,23 @@ def main():
             expression=req.get("expression"), lam=req.get("lam", 1.0),
             prior=req.get("prior"))
         print("COEFF " + json.dumps([float(x) for x in vec]), flush=True)
+      except Exception as e:
+        print("ERR %s" % e, flush=True)
+      continue
+
+    if cmd == "face_from_head":  # a GNM Head identity -> this body's face
+      try:
+        import numpy as np
+        import _body
+        vec, cols, residual, mean, worst = _body.face_from_head(
+            model, core.head_model(), core.head_map(model), req["identity"],
+            ridge=req.get("ridge", 10.0))
+        residual.astype("<f4").reshape(-1).tofile(req["sculpt_out"])
+        print("FACE " + json.dumps({
+            "indices": [int(i) for i in cols],
+            "values": [float(vec[i]) for i in cols],
+            "sculpt": req["sculpt_out"], "mean_mm": 1000.0 * mean,
+            "max_mm": 1000.0 * worst}), flush=True)
       except Exception as e:
         print("ERR %s" % e, flush=True)
       continue

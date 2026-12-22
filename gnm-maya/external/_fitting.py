@@ -35,6 +35,19 @@ def load_landmarks_config():
   return _L.load_landmarks(_L.GNMLandmarksType.HEAD_SPARSE_68)
 
 
+def config_for(model):
+  """The 68 landmarks on ``model``'s own vertex numbering. They are defined
+  on GNM Head's; GNM Body carries that mesh under other indices."""
+  import types
+  import _gnm_core as core
+  cfg = load_landmarks_config()
+  if core.kind_of(model) == "head":
+    return cfg
+  return types.SimpleNamespace(
+      indices=core.head_map(model)[np.asarray(cfg.indices)],
+      weights=cfg.weights)
+
+
 def landmarks_3d(vertices, cfg=None):
   """Evaluates the 68 3D landmark positions on a (V, 3) vertex array."""
   if cfg is None:
@@ -56,7 +69,7 @@ def landmark_matrices(model, cfg=None):
     landmarks(identity) = t0 + einsum('k,kld->ld', identity, B).
   """
   if cfg is None:
-    cfg = load_landmarks_config()
+    cfg = config_for(model)
   t0 = landmarks_3d(model(), cfg)
   basis = np.asarray(model.vertex_identity_basis, np.float32)  # (I, V, 3)
   # Restrict to the landmark support vertices, then blend barycentrically.
@@ -92,8 +105,15 @@ def fit_identity_3d(targets, model, expression=None, lam=1.0, clamp=3.0,
     float32 (identity_dim,) identity coefficients.
   """
   targets = np.asarray(targets, np.float32).reshape(68, 3)
-  cfg = load_landmarks_config()
+  import _gnm_core as core
+  cfg = config_for(model)
   t0, B = landmark_matrices(model, cfg)
+  # On GNM Body only the face follows the landmarks: bones, body and hands
+  # stay as they are (a longer spine also "moves" a landmark).
+  regions = core.identity_regions(model)
+  if regions:
+    B = B.copy()
+    B[[i for k, v in regions.items() if k != "face" for i in v]] = 0.0
   base = t0
   if expression is not None:
     expr = np.asarray(expression, np.float32).reshape(-1)

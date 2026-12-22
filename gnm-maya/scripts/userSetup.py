@@ -39,9 +39,14 @@ def build_menu():
   if mc.menu("gnmMenu", exists=True):
     mc.deleteUI("gnmMenu")
   mc.menu("gnmMenu", label="GNM", parent=gmain, tearOff=True)
-  _item("GNM Head Panel...", "import gnm_maya; gnm_maya.show_ui()",
+  _item("GNM Panel...", "import gnm_maya; gnm_maya.show_ui()",
         icon="tune",
-        annotation="Open the GNM Head control panel (sliders, semantic, rig).")
+        annotation="Open the GNM panel on the selected head or body "
+                   "(sliders, photo, rig).")
+  _item("New Body", "import gnm_maya; gnm_maya.show_ui(new='body')",
+        icon="groups",
+        annotation="Add a GNM Body (body, head and hands in one mesh) and "
+                   "open the panel on it.")
   mc.menuItem(divider=True, parent="gnmMenu")
   _item("Quick: Random Head", "import gnm_maya; gnm_maya.generate_head()",
         icon="dice",
@@ -91,7 +96,7 @@ def build_menu():
   mc.menuItem(divider=True, parent="gnmMenu")
   _item("Add Shelf Button", "import gnm_maya; gnm_maya.add_shelf_button()",
         icon="add_box",
-        annotation="Add a GNM Head button to the current shelf.")
+        annotation="Add a GNM button to the current shelf.")
   _item("Check for GNM Model Updates...",
         "import gnm_maya; gnm_maya.check_updates()", icon="update",
         annotation="Check GitHub for a newer vendored google/GNM model.")

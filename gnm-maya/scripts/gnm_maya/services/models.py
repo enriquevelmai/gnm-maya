@@ -32,6 +32,8 @@ _MAP = ("gnm-expression-mapper-v4/resolve/"
         "90363294a9c1d3cefc2e983c6ab9e75ae34d178f/"
         "v4_0/tflite/gnm_head_pca_to_openxr/")
 
+_BODY = "gnm-v4/resolve/8d61589a34a9d2edbaf29a36bf280421f3aab632/v4_0/"
+
 _GMR = ("gmr-v4/resolve/d035e2875e132e7b82924862c5e05974b041364c/"
         "v4_0/tflite/gmr_head/")
 
@@ -43,6 +45,12 @@ FILES = {
          "89bfb586614cf9baf7afbbe552877d6e96ea9d1877117fb8d01ebca0b0a2fc44"),
         ("gnm_openxr_head.npz", _GNM + "gnm_openxr_head.npz", 33613623,
          "92b12b276fa9612c529ff58ff68847691ba31ec3551f498f8f7e32a5dc544229"),
+    ],
+    # Optional: GNM Body (preview), body + head + hands in one mesh. Fetched
+    # the first time a body is created.
+    "body": [
+        ("gnm_body.npz", _BODY + "gnm_body.npz", 78725750,
+         "262c7a3ff1a3b28926b3b251324a58c465eace7a8d1950c9da28f41db3556353"),
     ],
     # Photo / video only: the face landmark detector, and the model that turns
     # a GNM expression into those 68 blendshape weights.
@@ -143,6 +151,7 @@ def ensure(group, status=lambda msg: None, tick=lambda msg: None):
     return False
   total = megabytes(group)
   label = {"head": "GNM v4 model",
+           "body": "GNM Body model",
            "prediction": "face tracking models",
            "tongue": "tongue tracking model"}[group]
   status("Downloading the %s (%d MB)…" % (label, total))

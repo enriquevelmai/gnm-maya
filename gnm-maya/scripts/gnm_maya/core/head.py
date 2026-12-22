@@ -1,7 +1,9 @@
-"""High-level GNM head controller used by the UI and user scripts.
+"""High-level GNM controller used by the UI and user scripts.
 
 Holds the full coefficient state in plain Python (no numpy in mayapy), drives
-the resident worker, and pushes results into one Maya mesh.
+the resident worker, and pushes results into one Maya mesh. The same class
+drives both models: ``kind`` "head" (GNM Head) or "body" (GNM Body: body, head
+and hands in one mesh). What differs between them is read from the model.
 """
 
 from __future__ import annotations
@@ -24,40 +26,58 @@ STATE_ATTR = "gnmState"
 
 
 def find_heads(selected_only=False):
-  """GNM head transforms in the scene (identified by the gnmState attr)."""
+  """GNM meshes in the scene, heads and bodies (they carry the gnmState
+  attr)."""
   nodes = mc.ls(selection=True, long=False) if selected_only \
       else mc.ls(type="transform", long=False)
   return [n for n in (nodes or [])
           if mc.attributeQuery(STATE_ATTR, node=n, exists=True)]
 
 
-class GnmHead(object):
-  """A live GNM head: mutate coefficients, mesh updates in place."""
+def kind_of(transform):
+  """"head" or "body": which model made this mesh."""
+  try:
+    raw = mc.getAttr("%s.%s" % (transform, STATE_ATTR))
+    return json.loads(raw).get("model", "head")
+  except Exception:
+    return "head"
 
-  def __init__(self, name="gnm_head"):
-    self._init_common()
+
+class GnmHead(object):
+  """A live GNM mesh: mutate coefficients, mesh updates in place."""
+
+  def __init__(self, name=None, kind="head"):
+    self._init_common(kind)
     verts = self.worker.eval()  # neutral template
-    self.transform = _build.build_mesh(self.topology, verts, name=name)
+    self.transform = _build.build_mesh(self.topology, verts,
+                                       name=name or "gnm_" + kind)
     self._save_state()
-    logger.info("Built GNM head '%s'", self.transform)
+    logger.info("Built GNM %s '%s'", kind, self.transform)
 
   @classmethod
   def adopt(cls, transform):
-    """Bind a controller to an EXISTING head, restoring its saved state."""
+    """Bind a controller to an EXISTING mesh, restoring its saved state."""
     self = cls.__new__(cls)
-    self._init_common()
+    self._init_common(kind_of(transform))
     self.transform = transform
     restored = self._load_state()
     if restored:
       self._update()  # make sure the mesh matches the restored coefficients
-    logger.info("Adopted GNM head '%s' (%s)",
+    logger.info("Adopted GNM %s '%s' (%s)", self.kind,
                 transform, "state restored" if restored else "no saved state")
     return self
 
-  def _init_common(self):
-    self.worker = _worker.get_worker()
+  def _init_common(self, kind="head"):
+    self.kind = kind
+    self.worker = _worker.get_worker(kind)
     topo = self.worker.topology
     self.topology = topo
+    # Size of one slider step per identity coefficient, and how GNM Body's
+    # bone lengths vary together (None on the head). See identity_layout in
+    # external/_gnm_core.py.
+    self.identity_unit = topo.meta.get("identity_unit") or \
+        [1.0] * topo.meta["identity_dim"]
+    self.skeleton = topo.meta.get("skeleton")
     self.identity = [0.0] * topo.meta["identity_dim"]
     self.expression = [0.0] * topo.meta["expression_dim"]
     self.num_joints = topo.meta["num_joints"]
@@ -72,6 +92,9 @@ class GnmHead(object):
     # Symmetric left<->right maps (both directions) for the UI symmetry toggle.
     self.expression_mirror = self._sym_map(topo.meta.get("expression_mirror", []))
     self.joint_mirror = self._sym_map(topo.meta.get("joint_mirror", []))
+    # joint -> 3x3 that turns its rotation into its twin's mirrored one.
+    self._mirror_matrix = {j: m for j, _twin, m in
+                           topo.meta.get("joint_mirror_matrices", [])}
 
   @staticmethod
   def _sym_map(pairs):
@@ -90,6 +113,7 @@ class GnmHead(object):
     if not mc.attributeQuery(STATE_ATTR, node=self.transform, exists=True):
       mc.addAttr(self.transform, longName=STATE_ATTR, dataType="string")
     data = json.dumps({
+        "model": self.kind,
         "identity": self.identity,
         "expression": self.expression,
         "rotations": self.rotations,
@@ -215,11 +239,19 @@ class GnmHead(object):
     self.rotations[joint][axis] = float(value)
     if symmetry and joint in self.joint_mirror:
       mj = self.joint_mirror[joint]
-      self.rotations[mj][axis] = float(value)
-      changed.append((mj, axis))
+      self.rotations[mj] = self._mirrored(joint)
+      changed.extend((mj, a) for a in range(3))
     if update:
       self._update()
     return changed
+
+  def _mirrored(self, joint):
+    """The rotation ``joint``'s left/right twin needs to mirror it."""
+    r = self.rotations[joint]
+    m = self._mirror_matrix.get(joint)
+    if m is None:
+      return list(r)
+    return [sum(m[a][b] * r[b] for b in range(3)) for a in range(3)]
 
   def set_translation(self, axis, value, update=True):
     self.translation[axis] = float(value)
@@ -232,6 +264,7 @@ class GnmHead(object):
     self.clear_sculpt()  # whole-head op: masked sculpt layer no longer applies
     rng = random.Random(seed)
     self.identity = [rng.gauss(0.0, 1.0) * scale for _ in self.identity]
+    self._random_skeleton(rng, scale)
     self._update()
     logger.info("Randomized identity (scale=%.2f) on '%s'", scale, self.transform)
 
@@ -263,6 +296,8 @@ class GnmHead(object):
     coeffs = self.identity if kind == "identity" else self.expression
     for i in range(start, end + 1):
       coeffs[i] = rng.gauss(0.0, 1.0) * scale
+    if kind == "identity":
+      self._random_skeleton(rng, scale, start, end)
     if symmetric and kind == "expression":
       for i in range(start, end + 1):
         j = self.expression_mirror.get(i)
@@ -272,6 +307,26 @@ class GnmHead(object):
       self._update()
     logger.info("Randomized %s[%d..%d] (scale=%.2f) on '%s'",
                 kind, start, end, scale, self.transform)
+
+  def _random_skeleton(self, rng, scale, start=None, end=None, vec=None):
+    """Draw GNM Body's bone lengths the way Google's own sampler does: a
+    random vector through the model's skeleton mapping, so arms, legs and
+    spine vary together like in real people. Independent values per bone
+    (what the other modes get) give broken proportions. ``vec``: the
+    identity vector to write to (default: this mesh's own)."""
+    sk = self.skeleton
+    if not sk:
+      return
+    vec = self.identity if vec is None else vec
+    idx = sk["indices"]
+    if start is not None and not (start <= idx[0] and idx[-1] <= end):
+      for i in idx:  # a partial range: plain per-bone values, at bone scale
+        if start <= i <= end:
+          vec[i] *= self.identity_unit[i]
+      return
+    z = [rng.gauss(0.0, 1.0) * scale for _ in idx]
+    for col, i in enumerate(idx):
+      vec[i] = sum(z[r] * row[col] for r, row in enumerate(sk["mapping"]))
 
   def randomize_zones(self, kind, zones, scale=1.0, seed=None,
                       symmetric=False, update=True, maps=None):
@@ -313,11 +368,11 @@ class GnmHead(object):
     rng = random.Random(seed)
     rot = [[rng.gauss(0.0, 1.0) * scale for _ in range(3)]
            for _ in range(self.num_joints)]
+    self.rotations = rot
     if symmetric:
       for a, b in self.joint_mirror.items():
         if a < b:
-          rot[b] = list(rot[a])
-    self.rotations = rot
+          self.rotations[b] = self._mirrored(a)
     self._update()
     logger.info("Randomized pose (scale=%.2f, symmetric=%s) on '%s'",
                 scale, symmetric, self.transform)
@@ -340,11 +395,21 @@ class GnmHead(object):
     except Exception:
       return False
 
-  def semantic_identity(self, gender, ethnicity, seed=None):
-    """Set identity from the semantic sampler (gender + ethnicity classes)."""
+  def _set_face(self, vec):
+    """Adopt a GNM Head identity: as it is on a head, as the face on a body
+    (whose own identity numbers mean something else)."""
+    if self.kind == "body":
+      self.face_from_head(vec, update=False)
+    else:
+      self.identity = [float(x) for x in vec]
+
+  def semantic_identity(self, gender, ethnicity, seed=None, strength=1.0):
+    """Set identity from the semantic sampler (gender + ethnicity classes).
+    ``strength`` scales it toward (0) or past (>1) the average face. On a
+    body this is the face only: body, bones and hands stay."""
     self.clear_sculpt()  # whole-head op: masked sculpt layer no longer applies
     vec = self.worker.sample_identity(gender, ethnicity, seed)
-    self.identity = [float(x) for x in vec]
+    self._set_face([float(x) * strength for x in vec])
     self._update()
     logger.info("Semantic identity g=%s e=%s on '%s'", gender, ethnicity,
                 self.transform)
@@ -369,7 +434,7 @@ class GnmHead(object):
     if out.get("expression"):
       self.expression = [float(x) for x in out["expression"]]
     if out.get("identity"):
-      self.identity = [float(x) for x in out["identity"]]
+      self._set_face(out["identity"])
     self._update()
     logger.info("Described '%s' -> %s (source=%s)", text,
                 out.get("parsed", {}).get("expression_weights"),
@@ -381,11 +446,37 @@ class GnmHead(object):
     with ``expression``, the face they are making. The pose is left alone: in
     the photo it is relative to the camera, not to the scene."""
     self.clear_sculpt()  # whole-head op: masked sculpt layer no longer applies
-    self.identity = [float(x) for x in result["identity"]]
+    self._set_face(result["identity"])
     if expression:
       self.expression = [float(x) for x in result["expression"][0]]
     self._update()
     logger.info("Applied a photo fit to '%s'", self.transform)
+
+  def face_from_head(self, head_identity, update=True):
+    """GNM Body: take the face of a GNM Head identity (a photo fit, or another
+    head in the scene). The two models do not share identity numbers, so the
+    worker fits the body's face modes to that head and keeps what they cannot
+    reach as a sculpt layer. Body, skeleton and hands are left alone.
+    Returns the mean distance (mm) the face modes alone were off by."""
+    identity, sculpt, mean_mm = self.with_face(head_identity)
+    self.identity = identity
+    self.load_sculpt_file(sculpt)
+    if update:
+      self._update()
+    return mean_mm
+
+  def with_face(self, head_identity):
+    """(identity, sculpt file, mm) of this body wearing that GNM Head face,
+    without changing the body (a video's performer is baked this way)."""
+    import os
+    self._face_ver = getattr(self, "_face_ver", 0) + 1
+    out = os.path.join(self.worker.session_dir,
+                       "sculpt_face_%d.bin" % (self._face_ver % 4))
+    res = self.worker.face_from_head(head_identity, out)
+    identity = list(self.identity)
+    for i, v in zip(res["indices"], res["values"]):
+      identity[i] = float(v)
+    return identity, res["sculpt"], res["mean_mm"]
 
   def blend_expression(self, weights, seed=None):
     """Set expression from a weighted blend of expression classes."""
@@ -398,7 +489,7 @@ class GnmHead(object):
     """Set identity from a weighted blend of gender/ethnicity classes."""
     self.clear_sculpt()  # whole-head op: masked sculpt layer no longer applies
     vec = self.worker.blend_identity(gender_weights, ethnicity_weights, seed)
-    self.identity = [float(x) for x in vec]
+    self._set_face(vec)
     self._update()
 
   def clear(self, kind, indices):
@@ -429,6 +520,14 @@ class GnmHead(object):
 
 
 # --- convenience one-shots (no persistent controller) ----------------------
+
+def generate_body(seed=None, identity_scale=1.0, name="gnm_body"):
+  """Build a random GNM Body (body, head and hands in one mesh) and return its
+  controller. Needs the body model: the panel downloads it the first time."""
+  b = GnmHead(name=name, kind="body")
+  b.randomize_identity(scale=identity_scale, seed=seed)
+  return b
+
 
 def generate_head(seed=None, identity_scale=1.0, name="gnm_head"):
   """Build a random head and return its GnmHead controller.

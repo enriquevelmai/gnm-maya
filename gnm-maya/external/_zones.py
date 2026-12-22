@@ -64,24 +64,32 @@ _landmarks_cache = {"pts": None}
 
 
 def _skin_vertex_ids(model):
+  import _gnm_core as core
   quads = np.asarray(model.quads, np.int64)
   qidx = np.asarray(model.quad_indices_for_group("skin"), np.int64)
-  return np.unique(quads[qidx].reshape(-1))
+  ids = np.unique(quads[qidx].reshape(-1))
+  return ids[core.head_mask(model)[ids]]  # GNM Body: the head's skin only
 
 
 def _proc_zone_weight(model, verts, zone, shrink):
   """Ears: falloff from the extreme-|x| skin verts (ear tips). Back of head:
   everything behind the ear plane, blending in over a few cm."""
   skin = _skin_vertex_ids(model)
-  sx = verts[skin]
-  xmax = float(np.abs(sx[:, 0]).max())
-  tips = skin[np.abs(sx[:, 0]) > 0.92 * xmax]
+  # The ear tips are the widest points of the skull: of the skin that moves
+  # with the head joint (on GNM Body the base of the neck is wider).
+  names = list(model.joint_names)
+  skull = skin[np.asarray(model.skinning_weights)[names.index("head"),
+                                                  skin] > 0.9]
+  xmax = float(np.abs(verts[skull][:, 0]).max())
+  tips = skull[np.abs(verts[skull][:, 0]) > 0.92 * xmax]
   if zone == "ears":
     pts = verts[tips]
     d = np.sqrt(((verts[:, None, :] - pts[None, :, :]) ** 2).sum(-1)).min(1)
     r0, r1 = 0.015 * shrink, 0.045 * shrink
     t = np.clip((r1 - d) / max(r1 - r0, 1e-9), 0.0, 1.0)
-    return (t * t * (3.0 - 2.0 * t)).astype(np.float32)
+    w = (t * t * (3.0 - 2.0 * t)).astype(np.float32)
+    w[np.setdiff1d(np.arange(verts.shape[0]), skin)] = 0.0  # skin only
+    return w
   # back_head: behind the ears' mean z (the head faces +z in GNM space)
   z_ear = float(verts[tips][:, 2].mean())
   band = 0.04 * shrink
@@ -112,7 +120,8 @@ def _load_map(path, n):
 def _template_landmarks(model):
   if _landmarks_cache["pts"] is None:
     import _gnm_core as core
-    _landmarks_cache["pts"] = _fitting.landmarks_3d(core.eval_vertices(model))
+    _landmarks_cache["pts"] = _fitting.landmarks_3d(
+        core.eval_vertices(model), _fitting.config_for(model))
   return _landmarks_cache["pts"]
 
 
@@ -233,6 +242,13 @@ def zone_randomize(model, kind, zones, identity=None, expression=None,
   r = (rng.normal(0.0, 1.0, K).astype(np.float32) * float(scale)
        if scale > 0 else np.zeros(K, np.float32))
 
+  # GNM Body: an area never changes the skeleton. A random bone length is not
+  # a local change, and it would move the joints under the whole body.
+  import _gnm_core as core
+  bones = core.identity_regions(model).get("skel", []) \
+      if kind == "identity" else []
+  r[bones] = 0.0
+
   d_cur = cur @ s["Bs"]                                # current delta field
   d_r = r @ s["Bs"]                                    # candidate delta field
   if sculpt_prev is not None:  # what the head REALLY looks like now
@@ -246,6 +262,7 @@ def zone_randomize(model, kind, zones, identity=None, expression=None,
   b = s["Bw"] @ y + s["lam"] * cur
   x = s["Ainv"] @ b.astype(np.float64)
   x = np.clip(x, -clamp, clamp)
+  x[bones] = cur[bones]
   out = [float(v) for v in x]
   if return_draw:
     return out, r

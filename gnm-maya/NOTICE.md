@@ -2,7 +2,7 @@
 
 This repo ships **code and documentation only**. The pieces below are
 **not stored in this repository** — the module downloads them into itself on
-first run (see `gnm_maya/bootstrap.py`), so the notices here describe what
+first run (see `gnm_maya/services/bootstrap.py`), so the notices here describe what
 gets installed on your machine, not what's tracked in git.
 
 ## Google GNM (downloaded, unmodified)
@@ -15,6 +15,8 @@ Google's Hugging Face repositories, each pinned to an exact revision and
 SHA-256:
 
 - https://huggingface.co/google/gnm-v4 — `gnm_head.npz`, `gnm_openxr_head.npz`
+- https://huggingface.co/google/gnm-v4 — `v4_0/gnm_body.npz`, GNM Body
+  (preview; only when you create a **Body**)
 - https://huggingface.co/google/glr-v4 — the small face landmark detector
   (only with **From Photo / From Video**)
 - https://huggingface.co/google/gnm-expression-mapper-v4 — expression →
@@ -49,7 +51,7 @@ without a system Python install. On **Linux/macOS** it is a portable CPython
 a venv created from the machine's own `python3`.
 
 Its site-packages contains these dependencies (installed by
-`gnm_maya/bootstrap.py` / `gnm-maya/build_module.py`), each retaining its own
+`gnm_maya/services/bootstrap.py` / `gnm-maya/build_module.py`), each retaining its own
 license: NumPy (BSD-3-Clause), etils (Apache-2.0), absl-py (Apache-2.0),
 immutabledict (MIT), einops (MIT), typing_extensions (PSF-2.0), jaxtyping
 (MIT).
