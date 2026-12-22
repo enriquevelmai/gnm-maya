@@ -151,6 +151,18 @@ def _euler(rotvec, near=None):
   return (e.x, e.y, e.z)
 
 
+def _rest_orientation(joint):
+  """World orientation of ``joint`` at rest: its joint orients, up the chain
+  (GNM Body's joints are bone-aligned; the head's are world-aligned)."""
+  import maya.api.OpenMaya as om2
+  m = om2.MMatrix()
+  while joint and mc.nodeType(joint) == "joint":
+    o = [math.radians(a) for a in mc.getAttr(joint + ".jointOrient")[0]]
+    m = m * om2.MEulerRotation(*o).asMatrix()
+    joint = (mc.listRelatives(joint, parent=True, fullPath=True) or [None])[0]
+  return m
+
+
 def _curve(node, attr, frames, values):
   """Key ``node.attr`` at whole ``frames`` in one call (replaces old keys).
   Rotations are radians, as the API expects."""
@@ -178,6 +190,10 @@ def apply_performance(transform, result, start_frame=None, camera=True):
   frames. The head starts where the rig stands, facing the camera as it did
   in the first tracked frame; ``camera`` adds the matching camera, which sees
   the head the way the video does.
+
+  On a body rig the face and the neck / head / eyes are keyed the same way,
+  but the body stays where it stands (a head moving in a video says nothing
+  about the feet), so there is no matching camera.
   """
   blend = blendshape_of(transform)
   have = set(target_names(blend))
@@ -221,25 +237,29 @@ def apply_performance(transform, result, start_frame=None, camera=True):
       continue
     _curve(blend, n, frames, vals)
 
+  import maya.api.OpenMaya as om2
   for j, joint in enumerate(joints):
+    # The tracker's rotations are about the world axes; the joint may not be.
+    to_joint = _rest_orientation(joint).inverse()
     near, rows = None, []
     for k in range(count):
-      near = _euler(sample([r[j] for r in result["rotations"]], k), near)
+      rot = om2.MVector(*sample([r[j] for r in result["rotations"]], k))
+      near = _euler(list(rot * to_joint), near)
       rows.append(near)
     for a, axis in enumerate("XYZ"):
       _curve(joint, "rotate" + axis, frames, [r[a] for r in rows])
 
-  # The root moves relative to the first tracked frame, in scene units.
-  rest = mc.getAttr(joints[0] + ".translate")[0]
-  origin = result["translation"][first]
-  moves = [sample(result["translation"], k) for k in range(count)]
-  for a, axis in enumerate("XYZ"):
-    _curve(joints[0], "translate" + axis, frames,
-           [rest[a] + m[a] - origin[a] for m in moves])
-
   cam = None
-  if camera:
-    cam = _matching_camera(transform, result, origin)
+  if not mc.objExists(transform + "_hips"):  # a head rig: the neck is its root
+    # The root moves relative to the first tracked frame, in scene units.
+    rest = mc.getAttr(joints[0] + ".translate")[0]
+    origin = result["translation"][first]
+    moves = [sample(result["translation"], k) for k in range(count)]
+    for a, axis in enumerate("XYZ"):
+      _curve(joints[0], "translate" + axis, frames,
+             [rest[a] + m[a] - origin[a] for m in moves])
+    if camera:
+      cam = _matching_camera(transform, result, origin)
   mc.playbackOptions(minTime=frames[0], maxTime=frames[-1])
   mc.currentTime(frames[0])
   logger.info("Performance: %d frames keyed on %s", count, transform)

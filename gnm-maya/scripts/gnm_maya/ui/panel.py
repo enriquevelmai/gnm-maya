@@ -1,4 +1,4 @@
-"""Tabbed GNM control panel (Identity / Expression / Pose / Translation).
+"""Tabbed GNM control panel (Create / Identity / Expression / Pose / Animate).
 
 Per-coefficient vertical sliders grouped by body part, driving a live GnmHead.
 Parented to the Maya main window, with an optional left<->right symmetry toggle.
@@ -65,7 +65,24 @@ def gallery_page_path():
 
 _WINDOW = None
 _OBJECT_NAME = "gnmHeadPanel"
-_TITLE = "GNM Head (Generative aNthropometric Model)"
+_TITLE = "GNM %s (Generative aNthropometric Model)"
+
+# GNM Body's 64 joints, by the part the Pose tab shows them under.
+_BODY_PARTS = ("Torso and head", "Left arm", "Right arm", "Left hand",
+               "Right hand", "Left leg", "Right leg")
+
+
+def _body_part(joint):
+  side = "Left" if joint.startswith("left_") else (
+      "Right" if joint.startswith("right_") else None)
+  if side is None or joint.endswith("_eye"):
+    return _BODY_PARTS[0]
+  rest = joint.split("_", 1)[1]
+  if rest.startswith("hand_"):
+    return side + " hand"
+  if rest in ("leg", "knee", "foot", "toe_base"):
+    return side + " leg"
+  return side + " arm"
 
 from gnm_maya.ui.widgets import (TickSlider, VSlider, CoeffGroup,
                                  CollapsibleFrame, MAX_PER_GROUP,
@@ -102,11 +119,11 @@ def maya_main_window():
 
 class GnmPanel(QtWidgets.QWidget):
 
-  def __init__(self, parent=None, adopt_transform=None):
+  def __init__(self, parent=None, adopt_transform=None, kind="head"):
     super(GnmPanel, self).__init__(parent)
     self.setObjectName(_OBJECT_NAME)
     self.setWindowFlags(QtCore.Qt.Window)
-    self.setWindowTitle(_TITLE)
+    self.setWindowTitle(_TITLE % kind.capitalize())
     self.setWindowIcon(icons.window_icon())
     self.setMinimumSize(700, 380)
     self.resize(860, 460)
@@ -201,10 +218,12 @@ class GnmPanel(QtWidgets.QWidget):
     self.fit_tongue_chk.toggled.connect(self._set_track_tongue)
     self.bake_btn = QtWidgets.QPushButton("Bake Rig")
     self.bake_btn.setToolTip(
-        "<b>Bake rig</b><br>Convert this head into a self-sufficient rigged "
+        "<b>Bake rig</b><br>Convert this mesh into a self-sufficient rigged "
         "mesh:<br>• blendShape with the chosen face shapes (keyframable)"
-        "<br>• neck/head/eye joints skinned with GNM's weights<br>The result "
-        "needs no GNM runtime and exports to FBX.")
+        "<br>• %s skinned with GNM's weights<br>The result "
+        "needs no GNM runtime and exports to FBX." % (
+            "the 64 body joints plus 24 limb twist joints"
+            if kind == "body" else "neck/head/eye joints"))
     icons.decorate(self.bake_btn, "cube", 16)
 
     try:
@@ -212,11 +231,16 @@ class GnmPanel(QtWidgets.QWidget):
         self.head = GnmHead.adopt(adopt_transform)
         self.status.setText("Adopted: %s" % self.head.transform)
       else:
-        self.head = GnmHead()
-        self.status.setText("Head: %s" % self.head.transform)
+        self.head = GnmHead(kind=kind)
+        self.status.setText("%s: %s" % (kind.capitalize(),
+                                        self.head.transform))
+      self.setWindowTitle(_TITLE % self.head.kind.capitalize())
     except Exception as e:
-      self._show_error("Failed to build GNM head", e)
+      self._show_error("Failed to build the GNM %s" % kind, e)
 
+    if self.head is not None:
+      from gnm_maya.scene import zones as _zones
+      _zones.use(self.head.kind)  # painted maps are per model
     self.populate_ui()
     self.register_controllers()
     self._sync_sliders_from_head()
@@ -421,6 +445,10 @@ class GnmPanel(QtWidgets.QWidget):
     name = self._coeff_name(kind, idx)
     tip = ("%s\n%s mode #%d — lower modes = broader shape, "
            "higher = finer detail." % (name, kind, idx))
+    if kind == "identity" and name.startswith("skel_"):
+      tip = ("<b>%s</b><br>Bone length: 0 is the average person, 1 is one "
+             "standard deviation longer."
+             % name[len("skel_"):].replace("_", " ").capitalize())
     icon_max = icon_min = None
     if self._gallery:
       entry = (self._gallery.get("images") or {}).get(name)
@@ -492,6 +520,7 @@ class GnmPanel(QtWidgets.QWidget):
     v = QtWidgets.QVBoxLayout(container)
     v.setSpacing(4)
     sem = self.head.topology.meta.get("semantic", {})
+    v.addLayout(self._new_row())
 
     if not sem.get("available"):
       msg = QtWidgets.QLabel(
@@ -540,7 +569,10 @@ class GnmPanel(QtWidgets.QWidget):
         "(0) or past (>1) the average head — tone a face down or push it.")
     id_btn = _small("Sample Identity",
                     "<b>Sample identity</b><br>Draw a random face for the "
-                    "chosen gender × ethnicity. Click again for another.",
+                    "chosen gender × ethnicity. Click again for another."
+                    + ("<br>On a body this changes the face only: shape the "
+                       "body in the Identity tab."
+                       if self.head.kind == "body" else ""),
                     "face", self._sample_identity)
     id_rst = _small("", "<b>Reset identity</b><br>Back to the average head.",
                     "restart", self._reset_semantic_identity)
@@ -1063,6 +1095,8 @@ class GnmPanel(QtWidgets.QWidget):
     for start, end in ranges:
       for i in range(start, end + 1):
         vec[i] = rng.gauss(0.0, 1.0) * self._scale_value
+      if kind == "identity":
+        self.head._random_skeleton(rng, self._scale_value, start, end, vec)
     if kind == "expression" and self._symmetry:
       for a, b in self.head.expression_mirror.items():
         if a < b:
@@ -1219,14 +1253,12 @@ class GnmPanel(QtWidgets.QWidget):
       return
     import random
     try:
-      self.head.semantic_identity(self.sem_gender.currentIndex(),
-                                  self.sem_ethnicity.currentIndex(),
-                                  seed=random.randint(0, 1 << 30))
       strength = float(getattr(self, "sem_strength", None).value()
                        if hasattr(self, "sem_strength") else 1.0)
-      if abs(strength - 1.0) > 1e-6:
-        self.head.identity = [x * strength for x in self.head.identity]
-        self.head.refresh()
+      self.head.semantic_identity(self.sem_gender.currentIndex(),
+                                  self.sem_ethnicity.currentIndex(),
+                                  seed=random.randint(0, 1 << 30),
+                                  strength=strength)
       self._sync_sliders_from_head()
       mc.select(self.head.transform, replace=True)
       self.status.setText("Sampled identity: %s / %s" % (
@@ -1302,8 +1334,8 @@ class GnmPanel(QtWidgets.QWidget):
 
     rnd = QtWidgets.QPushButton("Randomize Pose")
     rnd.setToolTip(
-        "<b>Randomize pose</b><br>Jitter the neck/head/eye joint rotations, "
-        "scaled by 'random scale'.")
+        "<b>Randomize pose</b><br>Jitter every joint rotation, scaled by "
+        "'random scale'.")
     icons.decorate(rnd, "dice", 16)
     rnd.clicked.connect(self._randomize_pose)
     rst = QtWidgets.QPushButton("Reset Pose")
@@ -1312,27 +1344,40 @@ class GnmPanel(QtWidgets.QWidget):
     icons.decorate(rst, "restart", 16)
     rst.clicked.connect(self._reset_pose)
     rst_t = QtWidgets.QPushButton("Reset Translation")
-    rst_t.setToolTip("<b>Reset translation</b><br>Move the head back to the "
+    rst_t.setToolTip("<b>Reset translation</b><br>Move it back to the "
                      "world origin.")
     icons.decorate(rst_t, "restart", 16)
     rst_t.clicked.connect(self._reset_translation)
-    v.addWidget(self._tab_header([rnd] + self._make_scale_controls()
-                                 + [rst, rst_t]))
+    header = [rnd] + self._make_scale_controls() + [rst, rst_t]
+    # A body has 64 joints: one part at a time, picked here.
+    body = self.head.kind == "body"
+    self._pose_boxes = []  # (part, group box)
+    if body:
+      self.pose_part = QtWidgets.QComboBox()
+      self.pose_part.addItems(_BODY_PARTS)
+      self.pose_part.setToolTip(
+          "<b>Body part</b><br>Which joints the sliders below show.")
+      self.pose_part.currentIndexChanged.connect(self._show_pose_part)
+      header = [self.pose_part] + header
+    v.addWidget(self._tab_header(header))
 
     host = QtWidgets.QWidget()
     row = QtWidgets.QHBoxLayout(host)
     row.setAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignTop)
+    hint = ("radians, about the bone's own axes: rz twists along the bone"
+            if body else "radians")
     for j, jname in enumerate(joint_names):
       box = QtWidgets.QGroupBox(jname)
       bl = QtWidgets.QHBoxLayout(box)
       for axis, aname in enumerate(("rx", "ry", "rz")):
         w = VSlider(aname, POSE_RANGE, 100.0, 2,
                      lambda v, jj=j, ax=axis: self._on_pose(jj, ax, v),
-                     tooltip="%s %s (radians)" % (jname, aname))
+                     tooltip="%s %s (%s)" % (jname, aname, hint))
         bl.addWidget(w)
         self._sliders.append(w)
         self._pose_sliders[(j, axis)] = w
       row.addWidget(box)
+      self._pose_boxes.append((_body_part(jname), box))
     box = QtWidgets.QGroupBox("translation")
     bl = QtWidgets.QHBoxLayout(box)
     for axis, aname in enumerate(("tx", "ty", "tz")):
@@ -1344,7 +1389,39 @@ class GnmPanel(QtWidgets.QWidget):
       self._trans_sliders[axis] = w
     row.addWidget(box)
     v.addWidget(self._scroll(host), 1)
+    if body:
+      self._show_pose_part()
     return container
+
+  def _show_pose_part(self, _index=0):
+    part = self.pose_part.currentText()
+    for name, box in self._pose_boxes:
+      box.setVisible(name == part)
+
+  def _new(self, kind):
+    """Start a fresh head or body; the panel reopens on it."""
+    QtCore.QTimer.singleShot(0, lambda: show(new=kind))
+
+  def _new_row(self):
+    """'New: Head / Body', the first row of the Create tab."""
+    row = QtWidgets.QHBoxLayout()
+    row.addWidget(QtWidgets.QLabel("New"))
+    for kind, icon, tip in (
+        ("head", "face",
+         "<b>New head</b><br>Add another GNM Head to the scene and work on "
+         "it. The one you have stays; select it and reopen the panel to go "
+         "back."),
+        ("body", "groups",
+         "<b>New body</b><br>Add a GNM Body: body, head and hands in one "
+         "mesh, with the same face controls. A one-time 79 MB download, "
+         "asked for the first time.")):
+      b = QtWidgets.QPushButton(kind.capitalize())
+      b.setToolTip(tip)
+      icons.decorate(b, icon, 15)
+      b.clicked.connect(lambda _=False, k=kind: self._new(k))
+      row.addWidget(b)
+    row.addStretch(1)
+    return row
 
   def _animate_tab(self):
     """Bake Rig / Lip Sync / Idle / Export as collapsible frames."""
@@ -1404,10 +1481,10 @@ class GnmPanel(QtWidgets.QWidget):
     self.video_len.setToolTip(
         "<b>Length</b><br>How many seconds to track (0 = to the end of the "
         "clip, 60 s at most). Tracking takes about 2 s per video frame.")
-    self.video_own_chk = QtWidgets.QCheckBox("Keep this head's face")
+    self.video_own_chk = QtWidgets.QCheckBox("Keep this face")
     self.video_own_chk.setToolTip(
-        "<b>Keep this head's face</b><br>Play the filmed performance on the "
-        "current head. Off = the rig gets the face of the person in the "
+        "<b>Keep this face</b><br>Play the filmed performance on the "
+        "face you have now. Off = the rig gets the face of the person in the "
         "video.")
     self.video_tongue_chk = QtWidgets.QCheckBox("Track tongue")
     self.video_tongue_chk.setToolTip(self.fit_tongue_chk.toolTip())
@@ -1606,7 +1683,7 @@ class GnmPanel(QtWidgets.QWidget):
       return
     h = self.head
     for idx, w in self._id_sliders.items():
-      w.set_value_silent(h.identity[idx])
+      w.set_value_silent(h.identity[idx] / h.identity_unit[idx])
     for idx, w in self._expr_sliders.items():
       w.set_value_silent(h.expression[idx])
     for (j, ax), w in self._pose_sliders.items():
@@ -1642,7 +1719,8 @@ class GnmPanel(QtWidgets.QWidget):
     try:
       # Stage the coefficient now (cheap); throttle the mesh repaint.
       if kind == "identity":
-        self.head.set_identity(idx, value, update=False)
+        self.head.set_identity(idx, value * self.head.identity_unit[idx],
+                               update=False)
       else:
         changed = self.head.set_expression(idx, value, symmetry=self._symmetry,
                                            update=False)
@@ -1661,7 +1739,8 @@ class GnmPanel(QtWidgets.QWidget):
                                        symmetry=self._symmetry, update=False)
       for (mj, ax) in changed:
         if (mj, ax) != (joint, axis) and (mj, ax) in self._pose_sliders:
-          self._pose_sliders[(mj, ax)].set_value_silent(value)
+          self._pose_sliders[(mj, ax)].set_value_silent(
+              self.head.rotations[mj][ax])
       self._schedule_refresh()
     except Exception as e:
       self._show_error("Pose edit failed", e)
@@ -1910,8 +1989,13 @@ class GnmPanel(QtWidgets.QWidget):
     try:
       self._busy_status("Baking the rig and keying the performance…")
       own = self.video_own_chk.isChecked()
+      identity = sculpt = None
+      if not own and self.head.kind == "body":
+        identity, sculpt, _mm = self.head.with_face(result["identity"])
+      elif not own:
+        identity = result["identity"]
       name = rig.bake_rig(self.head, shapes="openxr", visemes=False,
-                          identity=None if own else result["identity"])
+                          identity=identity, sculpt=sculpt)
       self._last_rig = name
       first, last, _cam = animate.apply_performance(name, result)
       mc.select(name, replace=True)  # the rig, not the sculpting head
@@ -1989,7 +2073,8 @@ class GnmPanel(QtWidgets.QWidget):
           result, expression=self.fit_expr_chk.isChecked())
       self._sync_sliders_from_head()
       mc.select(self.head.transform, replace=True)
-      self.status.setText("Head rebuilt from %s." % (
+      self.status.setText("%s rebuilt from %s." % (
+          "Face" if self.head.kind == "body" else "Head",
           "the photo" if len(paths) == 1 else "%d photos" % len(paths)))
       self._push_history()
     except Exception as e:
@@ -2070,7 +2155,7 @@ def _open_progress(parent, text):
   return dlg
 
 
-def _prewarm_worker(dlg):
+def _prewarm_worker(dlg, kind="head"):
   """Start the model worker (the ~1s cost) while ``dlg`` keeps animating.
 
   Returns without raising on failure (the panel build surfaces errors)."""
@@ -2081,7 +2166,7 @@ def _prewarm_worker(dlg):
 
   def run():
     try:
-      _worker.get_worker()
+      _worker.get_worker(kind)
       done["ok"] = True
     except Exception as e:  # surfaced by the panel build later
       done["err"] = e
@@ -2169,30 +2254,39 @@ def _check_tool_updates_async():
                                "GNM > Check for gnm-maya Tool Updates")
 
 
-def show():
+def show(new=None):
+  """Open the panel on the selected GNM mesh (else the first one in the
+  scene, else a new head). ``new`` = "head" / "body" starts a fresh one of
+  that model instead."""
   global _WINDOW
   parent = maya_main_window()
+  # First run: the runtime and the GNM repo are downloaded, not shipped.
+  from gnm_maya.services import bootstrap
+  from gnm_maya.core.head import kind_of
+  if not bootstrap.all_available():
+    if not bootstrap.ensure_all_with_dialog():
+      return None
+  target = None
+  if not new:
+    heads = find_heads(selected_only=True) or find_heads()
+    target = heads[0] if heads else None
+  kind = new or (kind_of(target) if target else "head")
+  if kind == "body" and not bootstrap.ensure_body_with_dialog():
+    return _WINDOW  # declined: whatever was open stays open
   for w in QtWidgets.QApplication.topLevelWidgets():
     if w.objectName() == _OBJECT_NAME:
       w.close()
       w.deleteLater()
-  # First run: the runtime and the GNM repo are downloaded, not shipped.
-  from gnm_maya.services import bootstrap
-  if not bootstrap.all_available():
-    if not bootstrap.ensure_all_with_dialog():
-      return None
   _check_updates_async()       # courtesy check for the GNM model; user chooses
   _check_tool_updates_async()  # courtesy check for this tool itself
   # One progress dialog spans BOTH slow phases (model load + panel build) so
   # the first open never shows a blank white window.
-  dlg = _open_progress(parent, "Loading GNM model…")
+  dlg = _open_progress(parent, "Loading the GNM %s model…" % kind)
   try:
-    _prewarm_worker(dlg)
-    heads = find_heads(selected_only=True) or find_heads()
-    target = heads[0] if heads else None
+    _prewarm_worker(dlg, kind)
     dlg.setLabelText("Building panel…")
     QtWidgets.QApplication.processEvents()
-    _WINDOW = GnmPanel(parent=parent, adopt_transform=target)
+    _WINDOW = GnmPanel(parent=parent, adopt_transform=target, kind=kind)
   except Exception as e:
     logger.exception("Failed to open the GNM panel")
     QtWidgets.QMessageBox.critical(

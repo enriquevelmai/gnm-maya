@@ -35,7 +35,7 @@ def create_landmark_locators(head, scale=0.005):
   Returns:
     The landmark group's transform name.
   """
-  landmarks = _load_landmark_defs()
+  landmarks = _landmark_defs(head)
   _check_indices(landmarks, head.topology.num_vertices)
 
   group = head.transform + "_landmarks"
@@ -184,7 +184,7 @@ def update_landmark_locators(head):
   if not mc.objExists(group):
     raise ValueError("No landmark group '%s'; call create_landmark_locators "
                      "first." % group)
-  landmarks = _load_landmark_defs()
+  landmarks = _landmark_defs(head)
   locators = mc.listRelatives(group, children=True, type="transform",
                                 fullPath=True) or []
   if len(locators) != len(landmarks):
@@ -195,6 +195,16 @@ def update_landmark_locators(head):
                worldSpace=True)
   logger.info("Updated %d landmark locators under '%s'", len(locators), group)
   return group
+
+
+def _landmark_defs(head):
+  """The landmarks on this mesh's own vertices: the worker gives them (on a
+  GNM Body the head's vertices are numbered differently); the file is the
+  fallback."""
+  marks = head.topology.meta.get("landmarks")
+  if marks:
+    return [[(int(i), float(w)) for i, w in pairs] for pairs in marks]
+  return _load_landmark_defs()
 
 
 def _load_landmark_defs():

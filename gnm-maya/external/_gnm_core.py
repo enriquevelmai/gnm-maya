@@ -33,8 +33,17 @@ WEIGHTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "gnm_weights")
 
 
-def load_model():
-  return G.GNM.from_custom_file(os.path.join(WEIGHTS_DIR, "gnm_head.npz"))
+# The two models this tool drives: GNM Head, and GNM Body (body, head and
+# hands in one mesh; a preview without pose correctives).
+MODEL_FILES = {"head": "gnm_head.npz", "body": "gnm_body.npz"}
+
+
+def load_model(kind="head"):
+  return G.GNM.from_custom_file(os.path.join(WEIGHTS_DIR, MODEL_FILES[kind]))
+
+
+def kind_of(model):
+  return "body" if "hips" in list(model.joint_names) else "head"
 
 
 def openxr_names():
@@ -43,15 +52,98 @@ def openxr_names():
     return [str(n) for n in z["expression_names"]]
 
 
-def load_openxr():
+_HEAD = {}
+
+
+def head_model():
+  """GNM Head, for what GNM Body borrows from it. Loaded once."""
+  if "model" not in _HEAD:
+    _HEAD["model"] = load_model("head")
+  return _HEAD["model"]
+
+
+def head_map(model):
+  """Body vertex of every GNM Head vertex (see _body.head_vertex_map)."""
+  if "map" not in _HEAD:
+    import _body
+    _HEAD["map"] = _body.head_vertex_map(model, head_model(), WEIGHTS_DIR)
+  return _HEAD["map"]
+
+
+def load_openxr(model=None):
   """{name: (V, 3) float32 delta}: GNM's 68 OpenXR face blendshapes.
 
   They come from the OpenXR variant of the head, which has the same mesh and
-  template, so its deltas add directly to this head in bind pose."""
+  template, so its deltas add directly to the head in bind pose. On GNM Body
+  they are moved to the body's own vertex numbering."""
   with np.load(os.path.join(WEIGHTS_DIR, "gnm_openxr_head.npz"),
                allow_pickle=False) as z:
-    return dict(zip([str(n) for n in z["expression_names"]],
-                    z["expression_basis"].astype(np.float32)))
+    out = dict(zip([str(n) for n in z["expression_names"]],
+                   z["expression_basis"].astype(np.float32)))
+  if model is not None and kind_of(model) == "body":
+    import _body
+    out = _body.openxr_on_body(model, out, head_map(model))
+  return out
+
+
+def head_mask(model):
+  """bool (V,): the vertices of the head. All of them on GNM Head; on GNM
+  Body the part that is the GNM Head mesh."""
+  if kind_of(model) == "head":
+    return np.ones(int(model.num_vertices), bool)
+  return np.asarray(model.vertex_group_mask("head")) > 0.5
+
+
+def identity_regions(model):
+  """{region: [indices]} of GNM Body's identity (skel, body, face, teeth,
+  hand, eyes); {} on GNM Head, whose identity is all face."""
+  if kind_of(model) == "head":
+    return {}
+  from gnm.shape import gnm_utils
+  regions = gnm_utils.region_to_component_indices_map(
+      gnm_utils.BasisType.IDENTITY, model)
+  return {k: [int(i) for i in v] for k, v in regions.items()}
+
+
+def joint_mirror(model):
+  """[[joint, its left/right twin, 3x3]]: the twin's rotation that mirrors
+  ``joint``'s is the matrix times it (both in the model's own frames; bone
+  frames differ per joint on GNM Body). The eyes are the exception: they
+  copy the rotation, so both keep looking the same way."""
+  import _body
+  names = list(model.joint_names)
+  orient = _body.joint_orientations(model)
+  flip = np.diag([1.0, -1.0, -1.0])  # mirror of a rotation across x = 0
+  out = []
+  for a, b in _mirror_pairs(names):
+    for j, m in ((a, b), (b, a)):
+      mid = np.eye(3) if "eye" in names[j] else flip
+      out.append([j, m, np.round(orient[m].T @ mid @ orient[j], 6).tolist()])
+  return out
+
+
+def identity_layout(model):
+  """(groups, unit, skeleton) of the identity coefficients.
+
+  groups: [(label, first, last)] for the UI. unit: what one slider step of 1
+  means for each coefficient - 1 for the statistical modes, and for GNM Body's
+  bone lengths their own standard deviation (a raw 1.0 would double the
+  bone). skeleton: {"indices", "mapping"} to draw bone lengths that go
+  together like in real people, or None.
+  """
+  names = list(model.identity_names)
+  unit = [1.0] * len(names)
+  if kind_of(model) == "head":
+    return _group_ranges(names), unit, None
+  regions = identity_regions(model)
+  label = {"skel": "skeleton (bone lengths)", "hand": "hands"}
+  groups = [(label.get(k, k), v[0], v[-1]) for k, v in regions.items()]
+  mapping = np.asarray(model.skeletal_pca_mapping, np.float64)
+  skel = regions["skel"]
+  for i, sigma in zip(skel, np.linalg.norm(mapping, axis=0)):
+    unit[i] = float(sigma)
+  return groups, unit, {"indices": skel,
+                        "mapping": np.round(mapping, 6).tolist()}
 
 
 def _group_ranges(names):
@@ -156,13 +248,26 @@ def export_topology(model, out_dir):
     idx.reshape(-1).tofile(os.path.join(out_dir, fname))
     components.append({"name": name, "file": fname, "count": int(idx.size)})
 
+  kind = kind_of(model)
+  groups, unit, skeleton = identity_layout(model)
+  semantic = _semantic_meta()
+  import _fitting
+  marks = _fitting.config_for(model)
   meta = {
       "format": "gnm-topology/1",
+      "model": kind,
+      "identity_unit": unit,
+      "skeleton": skeleton,
+      # The 68 face landmarks as [[vertex, weight] x 3] on this mesh.
+      "landmarks": [[[int(i), float(w)] for i, w in zip(row_i, row_w)]
+                    for row_i, row_w in zip(np.asarray(marks.indices),
+                                            np.asarray(marks.weights))],
+      "joint_parents": [int(p) for p in np.asarray(model.joint_parent_indices)],
       "num_vertices": int(model.num_vertices),
       "num_quads": int(quads.shape[0]),
       "identity_dim": int(model.identity_dim),
       "expression_dim": int(model.expression_dim),
-      "identity_groups": _group_ranges(list(model.identity_names)),
+      "identity_groups": groups,
       "expression_groups": _group_ranges(list(model.expression_names)),
       # Full per-mode names, so the UI can label/tooltip each slider.
       "identity_names": list(model.identity_names),
@@ -174,7 +279,8 @@ def export_topology(model, out_dir):
       "expression_mirror": _mirror_pairs(list(model.expression_names)),
       "identity_mirror": _mirror_pairs(list(model.identity_names)),
       "joint_mirror": _mirror_pairs(list(model.joint_names)),
-      "semantic": _semantic_meta(),
+      "joint_mirror_matrices": joint_mirror(model),
+      "semantic": semantic,
       "openxr_names": openxr_names(),
   }
 
@@ -313,6 +419,8 @@ def export_rig_data(model, out_dir, identity, num_modes=0, sampler=None,
   if identity is not None:
     jib = np.asarray(model.joint_identity_basis, np.float32)       # (I, J, 3)
     joints = joints + np.einsum("i,ijk->jk", identity, jib)
+  import _body
+  rig = _body.deformation_rig(model)
 
   targets = []
 
@@ -326,7 +434,7 @@ def export_rig_data(model, out_dir, identity, num_modes=0, sampler=None,
                                      expression=expr_vec, sculpt=sculpt))
 
   if shapes in ("arkit", "openxr"):
-    openxr = load_openxr()
+    openxr = load_openxr(model)
     for name, d in (openxr.items() if shapes == "openxr"
                     else arkit_deltas(model, openxr, neutral, joints)):
       write_target(name, neutral + d)
@@ -365,7 +473,10 @@ def export_rig_data(model, out_dir, identity, num_modes=0, sampler=None,
         vec[k] = float(mode_scale)
         add_target(expr_names[k], vec)
 
-  weights = np.asarray(model.skinning_weights, "<f4")            # (J, V)
+  # One row per skinning joint: the control joints, then GNM Body's limb
+  # twist helpers.
+  source = getattr(model, "deformation_rig", None) or model
+  weights = np.asarray(source.skinning_weights, "<f4")            # (D, V)
   weights.reshape(-1).tofile(os.path.join(out_dir, "rig_skin_weights.bin"))
 
   meta = {
@@ -374,6 +485,8 @@ def export_rig_data(model, out_dir, identity, num_modes=0, sampler=None,
       "joint_names": list(model.joint_names),
       "joint_parents": [int(p) for p in np.asarray(model.joint_parent_indices)],
       "joint_positions": joints.tolist(),
+      "joint_orientations": _body.joint_orientations(model).tolist(),
+      "skin_joints": rig,
       "targets": targets,
   }
   with open(os.path.join(out_dir, "rig.json"), "w") as f:

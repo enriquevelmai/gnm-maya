@@ -48,6 +48,7 @@ def save_preset(head, name):
     os.makedirs(_presets_dir())
   path = _preset_path(name)
   data = {
+      "model": getattr(head, "kind", "head"),
       "identity": [float(x) for x in head.identity],
       "expression": [float(x) for x in head.expression],
       "rotations": [[float(a) for a in r] for r in head.rotations],
@@ -131,6 +132,10 @@ def load_preset(head, name_or_path):
     raise ValueError("Preset not found: %s" % name_or_path)
   with open(path) as f:
     data = json.load(f)
+  made_for = data.get("model", "head")  # presets older than 2.0: heads
+  if made_for != getattr(head, "kind", "head"):
+    raise ValueError("That preset was saved from a GNM %s; this is a GNM %s."
+                     % (made_for, head.kind))
 
   _copy_into(head.identity, data.get("identity", []))
   _copy_into(head.expression, data.get("expression", []))
